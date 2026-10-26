@@ -33,3 +33,5 @@ next-env.d.ts
 prompt.md
 **/prompt.md
 
+data/raw/*.csv
+data/raw/*.xlsx
