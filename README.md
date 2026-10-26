@@ -14,7 +14,6 @@ Dashboard GIS multi-komoditas untuk data drillhole Nikel dan Bauksit. Repository
 ### Frontend
 
 ```powershell
-cd frontend
 npm install
 npm run dev
 ```
