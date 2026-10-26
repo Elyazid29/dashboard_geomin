@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="id" class="h-full bg-slate-50 text-slate-800">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GEOMIN - Multi-Commodity Drill & Spatial Dashboard</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        geomin: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            500: '#16a34a',
+                            600: '#15803d',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                        },
+                        nikel: '#0284c7', // Sky Blue
+                        bauksit: '#ea580c', // Corporate Orange
+                        limonite: '#2563eb',
+                        saprolite: '#f97316',
+                        waste: '#64748b'
+                    }
+                }
+            }
+        }
+    </script>
+    <!-- Leaflet CSS & JS for Interactive Map -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- FontAwesome / Lucide Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* Custom scrollbars and map style fixes */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        #map { width: 100%; height: 100%; min-height: 480px; z-index: 10; }
+        .leaflet-container { background: #e2e8f0; font-family: inherit; }
+        .leaflet-popup-content-wrapper { background: #ffffff; color: #1e293b; border-radius: 8px; border: 1px solid #e2e8f0; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); }
+        .leaflet-popup-tip { background: #ffffff; }
+    </style>
+</head>
+<body class="h-full flex flex-col font-sans overflow-hidden bg-slate-50 text-slate-800">
+
+    <!-- Top Navigation Header -->
+    <header class="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0 z-30 shadow-sm">
+        <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-lg bg-emerald-600 flex items-center justify-center text-white font-bold text-xl shadow-md shadow-emerald-600/20">
+                <i class="fa-solid font-bold fa-mountain-sun"></i>
+            </div>
+            <div>
+                <h1 class="text-lg font-bold text-slate-900 tracking-wide flex items-center gap-2">
+                    GEOMIN <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold">Enterprise Portal</span>
+                </h1>
+                <p class="text-xs text-slate-500">Multi-Commodity Drillhole & Spatial Database Router</p>
+            </div>
+        </div>
+
+        <!-- Filter Controls & Server Connection Status -->
+        <div class="flex items-center gap-4">
+            <!-- Commodity Selector -->
+            <div class="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+                <button id="btnFilterAll" onclick="filterCommodity('ALL')" class="px-3 py-1.5 text-xs font-semibold rounded-md transition-all bg-emerald-600 text-white shadow-sm">
+                    <i class="fa-solid fa-layer-group mr-1"></i> Semua
+                </button>
+                <button id="btnFilterNikel" onclick="filterCommodity('NIKEL')" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-md transition-all">
+                    <i class="fa-solid fa-circle text-nikel text-[10px] mr-1"></i> Nikel (Marimoi)
+                </button>
+                <button id="btnFilterBauksit" onclick="filterCommodity('BAUKSIT')" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-md transition-all">
+                    <i class="fa-solid fa-circle text-bauksit text-[10px] mr-1"></i> Bauksit (BEI)
+                </button>
+            </div>
+
+            <!-- Upload Modal Trigger Button -->
+            <button onclick="openUploadModal()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow flex items-center gap-2 transition-all">
+                <i class="fa-solid fa-cloud-arrow-up text-sm"></i> Upload Data Bor
+            </button>
+
+            <!-- Status Indicator -->
+            <div class="hidden lg:flex items-center gap-2 pl-4 border-l border-slate-200 text-xs">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span class="text-slate-600 font-mono">SQL Server: <strong class="text-slate-800">DESKTOP-JC2RL8F</strong></span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <div class="flex-1 flex overflow-hidden">
+
+        <!-- Left Sidebar / Analytics Panel -->
+        <aside class="w-full lg:w-[480px] bg-white border-r border-slate-200 flex flex-col shrink-0 overflow-y-auto">
+            
+            <!-- Summary KPI Metric Cards -->
+            <div class="p-4 grid grid-cols-3 gap-2.5 border-b border-slate-200 bg-slate-50/60">
+                <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="text-[11px] text-slate-500 font-medium flex items-center justify-between">
+                        <span>Titik Bor</span>
+                        <i class="fa-solid fa-bore-hole text-emerald-600"></i>
+                    </div>
+                    <div id="kpiTotalHoles" class="text-xl font-black text-slate-900 mt-0.5">115</div>
+                    <div class="text-[10px] text-slate-500 mt-0.5 truncate">Proyek: <span id="kpiProjectName" class="text-emerald-700 font-semibold">MAR & BEI</span></div>
+                </div>
+
+                <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="text-[11px] text-slate-500 font-medium flex items-center justify-between">
+                        <span>Rata2 Kedalaman</span>
+                        <i class="fa-solid fa-ruler-vertical text-sky-600"></i>
+                    </div>
+                    <div id="kpiAvgDepth" class="text-xl font-black text-slate-900 mt-0.5">37.76 <span class="text-[10px] font-normal text-slate-500">m</span></div>
+                    <div class="text-[10px] text-slate-500 mt-0.5 truncate">Max: <span id="kpiMaxDepth" class="text-sky-700 font-semibold">55.00 m</span></div>
+                </div>
+
+                <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="text-[11px] text-slate-500 font-medium flex items-center justify-between">
+                        <span>Total Meterage</span>
+                        <i class="fa-solid fa-layer-group text-amber-600"></i>
+                    </div>
+                    <div id="kpiTotalMeterage" class="text-xl font-black text-slate-900 mt-0.5">5,549 <span class="text-[10px] font-normal text-slate-500">m</span></div>
+                    <div class="text-[10px] text-slate-500 mt-0.5 truncate">Total Pemboran</div>
+                </div>
+            </div>
+
+            <!-- Table Section: Rekapitulasi per Ore Zone (Matching Power BI) -->
+            <div class="p-4 border-b border-slate-200">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
+                        <i class="fa-solid fa-table-list text-emerald-600"></i> Rekapitulasi per Zona Bijih (Ore Zone)
+                    </h2>
+                    <span class="text-[11px] font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">Fact_Assay_Nikel</span>
+                </div>
+
+                <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-100/80 text-slate-700 uppercase text-[10px] font-bold tracking-wider border-b border-slate-200">
+                            <tr>
+                                <th class="p-2.5">Ore_Zone</th>
+                                <th class="p-2.5 text-center">Jumlah Sampel</th>
+                                <th class="p-2.5 text-right">Rata-Rata Ketebalan (m)</th>
+                                <th class="p-2.5 text-right">Kedalaman Maksimum (m)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tableOreZoneBody" class="divide-y divide-slate-100 text-slate-700 font-medium">
+                            <tr class="hover:bg-slate-50 transition-colors">
+                                <td class="p-2.5 font-medium flex items-center gap-2">
+                                    <span class="w-2.5 h-2.5 rounded-full bg-limonite"></span> Limonite (Low Grade)
+                                </td>
+                                <td class="p-2.5 text-center font-mono">44</td>
+                                <td class="p-2.5 text-right font-mono text-emerald-700 font-semibold">12.40</td>
+                                <td class="p-2.5 text-right font-mono text-slate-800">28.00</td>
+                            </tr>
+                            <tr class="hover:bg-slate-50 transition-colors">
+                                <td class="p-2.5 font-medium flex items-center gap-2">
+                                    <span class="w-2.5 h-2.5 rounded-full bg-saprolite"></span> Saprolite (High Grade)
+                                </td>
+                                <td class="p-2.5 text-center font-mono">33</td>
+                                <td class="p-2.5 text-right font-mono text-emerald-700 font-semibold">14.85</td>
+                                <td class="p-2.5 text-right font-mono text-slate-800">55.00</td>
+                            </tr>
+                            <tr class="hover:bg-slate-50 transition-colors">
+                                <td class="p-2.5 font-medium flex items-center gap-2">
+                                    <span class="w-2.5 h-2.5 rounded-full bg-slate-500"></span> Waste / Overburden
+                                </td>
+                                <td class="p-2.5 text-center font-mono">38</td>
+                                <td class="p-2.5 text-right font-mono text-emerald-700 font-semibold">10.51</td>
+                                <td class="p-2.5 text-right font-mono text-slate-800">18.00</td>
+                            </tr>
+                        </tbody>
+                        <tfoot class="bg-slate-100/90 font-bold text-slate-900 border-t border-slate-200">
+                            <tr>
+                                <td class="p-2.5">Total / Average</td>
+                                <td id="tblTotalSample" class="p-2.5 text-center font-mono">115</td>
+                                <td id="tblAvgThickness" class="p-2.5 text-right font-mono text-emerald-700">37.76</td>
+                                <td id="tblMaxDepth" class="p-2.5 text-right font-mono">55.00</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Donut Chart & AI Section -->
+            <div class="p-4 space-y-4 flex-1">
+                <!-- Visualisasi 1: Donut Chart Ore Zone -->
+                <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">Proporsi Zona Bijih (Ore Zone)</h3>
+                        <span class="text-[10px] text-slate-500 font-mono">By Ore_Zone</span>
+                    </div>
+                    <div class="h-44 relative flex items-center justify-center">
+                        <canvas id="chartDonutOre"></canvas>
+                    </div>
+                </div>
+
+                <!-- Visualisasi 2: Histogram Distribusi Kedalaman Bor -->
+                <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">Distribusi Interval Kedalaman Bor</h3>
+                        <span class="text-[10px] text-slate-500 font-mono">Jumlah Hole vs Kedalaman</span>
+                    </div>
+                    <div class="h-40 relative">
+                        <canvas id="chartDepthDist"></canvas>
+                    </div>
+                </div>
+
+                <!-- Visualisasi 3: Bar Chart Profil Perbandingan Proyek -->
+                <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">Akumulasi Total Meterage Pemboran</h3>
+                        <span class="text-[10px] text-slate-500 font-mono">By Proyek</span>
+                    </div>
+                    <div class="h-36 relative">
+                        <canvas id="chartProjComp"></canvas>
+                    </div>
+                </div>
+
+                <!-- AI Geologist Insights Trigger Card -->
+                <div class="bg-gradient-to-r from-emerald-50/70 to-teal-50/70 p-4 rounded-xl border border-emerald-200/80 shadow-sm">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-bold text-emerald-900 flex items-center gap-2">
+                            <i class="fa-solid fa-wand-magic-sparkles text-amber-500"></i> AI Geologist Assistant
+                        </span>
+                        <button onclick="generateAIInsight()" class="px-2.5 py-1 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded shadow-sm transition-all flex items-center gap-1">
+                            <i class="fa-solid fa-play text-[9px]"></i> Analisis AI
+                        </button>
+                    </div>
+                    <p id="aiInsightBox" class="text-xs text-slate-700 italic leading-relaxed">
+                        "Klik 'Analisis AI' untuk menghasilkan ringkasan geologi otomatis, deteksi anomali kadar, dan rekomendasi target pemboran dari model Gemini."
+                    </p>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Right Main Panel: GIS Interactive Map -->
+        <main class="flex-1 flex flex-col relative bg-slate-100">
+            
+            <!-- Map Top Overlay Bar -->
+            <div class="absolute top-4 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
+                <div class="bg-white/95 backdrop-blur border border-slate-200 px-4 py-2.5 rounded-xl shadow-lg pointer-events-auto flex items-center gap-4">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-location-dot text-emerald-600"></i>
+                        <span class="text-xs font-bold text-slate-800">Koordinat Spasial & Sebaran Titik Bor</span>
+                    </div>
+                    <div class="text-xs text-slate-500 border-l border-slate-200 pl-4 hidden md:block">
+                        Proyeksi Spasial: <span class="text-slate-800 font-semibold font-mono">UTM Zone 52N (EPSG:32652) & 49S (EPSG:32749)</span>
+                    </div>
+                </div>
+
+                <!-- Map Layer Switcher -->
+                <div class="bg-white/95 backdrop-blur border border-slate-200 p-1 rounded-xl shadow-lg pointer-events-auto flex items-center gap-1 text-xs">
+                    <button onclick="setBasemap('satellite')" id="btnSat" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold shadow-sm">
+                        <i class="fa-solid fa-globe mr-1"></i> Satelit
+                    </button>
+                    <button onclick="setBasemap('street')" id="btnStreet" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 font-medium">
+                        <i class="fa-solid fa-map mr-1"></i> Peta Jalan
+                    </button>
+                    <button onclick="setBasemap('dark')" id="btnDark" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 font-medium">
+                        <i class="fa-solid fa-moon mr-1"></i> Dark
+                    </button>
+                </div>
+            </div>
+
+            <!-- Leaflet GIS Map Canvas -->
+            <div id="map" class="flex-1 w-full h-full"></div>
+
+            <!-- Map Bottom Legend Bar -->
+            <div class="absolute bottom-4 left-4 z-20 bg-white/95 backdrop-blur border border-slate-200 px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-6 text-xs">
+                <span class="font-bold text-slate-800">Legenda Komoditas:</span>
+                <div class="flex items-center gap-2">
+                    <span class="w-3 h-3 rounded-full bg-nikel"></span>
+                    <span class="font-medium text-slate-700">Nikel (Marimoi - Halmahera)</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span class="w-3 h-3 rounded-full bg-bauksit"></span>
+                    <span class="font-medium text-slate-700">Bauksit (BEI - Kalimantan)</span>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Upload Data Bor Modal -->
+    <div id="uploadModal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white border border-slate-200 w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+            <!-- Modal Header -->
+            <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center justify-center">
+                        <i class="fa-solid fa-file-excel text-lg"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-slate-900 text-sm">Upload File Pemboran (CSV / Excel)</h3>
+                        <p class="text-xs text-slate-500">Router otomatis memilah Komoditas & Konversi Koordinat Spasial</p>
+                    </div>
+                </div>
+                <button onclick="closeUploadModal()" class="text-slate-400 hover:text-slate-700 text-lg px-2">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <!-- Modal Body / Dropzone -->
+            <div class="p-6 space-y-4">
+                <div id="dropzone" onclick="triggerFileInput()" class="border-2 border-dashed border-slate-300 hover:border-emerald-600 bg-slate-50 hover:bg-emerald-50/30 transition-all rounded-xl p-8 text-center cursor-pointer group">
+                    <input type="file" id="fileInput" class="hidden" accept=".xlsx,.xls,.csv" onchange="handleFileSelected(event)" />
+                    <div class="w-12 h-12 rounded-full bg-white group-hover:bg-emerald-100 text-slate-400 group-hover:text-emerald-700 flex items-center justify-center mx-auto mb-3 transition-colors shadow-sm border border-slate-200">
+                        <i class="fa-solid fa-cloud-arrow-up text-2xl"></i>
+                    </div>
+                    <p class="text-sm font-semibold text-slate-800">Tarik & Lepas File Excel/CSV di sini</p>
+                    <p class="text-xs text-slate-500 mt-1">Mendukung file Compile (`Data Compile Marimoi...xlsx`) & QA/QC (`QAQC...xlsx`)</p>
+                </div>
+
+                <!-- Live ETL Progress Logs -->
+                <div id="etlProgressBox" class="hidden bg-slate-900 text-slate-100 p-4 rounded-xl border border-slate-800 font-mono text-xs space-y-2 shadow-inner">
+                    <div class="flex items-center justify-between text-slate-200 font-bold border-b border-slate-800 pb-2">
+                        <span class="flex items-center gap-2"><i class="fa-solid fa-spinner animate-spin text-emerald-400"></i> ETL Pipeline Processing...</span>
+                        <span id="etlPercent" class="text-emerald-400">0%</span>
+                    </div>
+                    <div class="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                        <div id="etlBar" class="h-full bg-emerald-500 w-0 transition-all duration-300"></div>
+                    </div>
+                    <div id="etlLogs" class="text-[11px] text-slate-300 h-24 overflow-y-auto space-y-1 pt-1">
+                        <!-- Simulated Python Terminal Logs -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="px-6 py-4 border-t border-slate-200 bg-slate-50/80 flex items-center justify-end gap-3">
+                <button onclick="closeUploadModal()" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg">Batal</button>
+                <button id="btnProcessUpload" onclick="startETLProcess()" disabled class="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg transition-all flex items-center gap-2 shadow-sm">
+                    <i class="fa-solid fa-bolt"></i> Jalankan Master Pipeline
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Data Mockup Hasil Olah Database SQL Server & Python ETL Router
+        const drillData = {
+            nikel: {
+                projectName: "MAR (Marimoi - Halmahera)",
+                commodity: "NIKEL",
+                zone: "EPSG:32652 (Zone 52N)",
+                totalHoles: 115,
+                avgDepth: 37.76,
+                maxDepth: 55.00,
+                totalMeterage: 4342.4,
+                // Center Map on Halmahera
+                centerLat: 1.4746,
+                centerLong: 128.5284,
+                oreZones: [
+                    { name: "Limonite (Low Grade)", samples: 44, thickness: 12.40, maxDepth: 28.00, color: "#3b82f6" },
+                    { name: "Saprolite (High Grade)", samples: 33, thickness: 14.85, maxDepth: 55.00, color: "#f97316" },
+                    { name: "Waste / Overburden", samples: 38, thickness: 10.51, maxDepth: 18.00, color: "#1e3a8a" }
+                ],
+                // Generated Mock Drillhole Coordinates centered on Marimoi, Halmahera
+                holes: Array.from({ length: 115 }, (_, i) => {
+                    const bhid = `MAR${String(i + 1).padStart(5, '0')}`;
+                    const lat = 1.472 + (Math.random() * 0.012 - 0.006);
+                    const lng = 128.525 + (Math.random() * 0.015 - 0.0075);
+                    const depth = parseFloat((20 + Math.random() * 35).toFixed(2));
+                    const ni = (0.8 + Math.random() * 1.4).toFixed(2);
+                    const fe = (15 + Math.random() * 25).toFixed(2);
+                    const zone = ni > 1.4 ? "Saprolite (High Grade)" : (ni > 0.9 ? "Limonite (Low Grade)" : "Waste / Overburden");
+                    return { bhid, project: "MAR", lat, lng, depth, ni, fe, zone, type: "NIKEL" };
+                })
+            },
+            bauksit: {
+                projectName: "BEI (Kalimantan Barat)",
+                commodity: "BAUKSIT",
+                zone: "EPSG:32749 (Zone 49S)",
+                totalHoles: 85,
+                avgDepth: 14.20,
+                maxDepth: 22.50,
+                totalMeterage: 1207.0,
+                // Center Map on West Kalimantan
+                centerLat: -0.8250,
+                centerLong: 109.5500,
+                oreZones: [
+                    { name: "Concretion Bauxite", samples: 52, thickness: 8.50, maxDepth: 18.00, color: "#ea580c" },
+                    { name: "Overburden (Soil)", samples: 20, thickness: 3.20, maxDepth: 6.00, color: "#a16207" },
+                    { name: "Bedrock / Clay", samples: 13, thickness: 2.50, maxDepth: 22.50, color: "#475569" }
+                ],
+                holes: Array.from({ length: 85 }, (_, i) => {
+                    const bhid = `BEI${String(i + 1).padStart(5, '0')}`;
+                    const lat = -0.825 + (Math.random() * 0.01 - 0.005);
+                    const lng = 109.550 + (Math.random() * 0.012 - 0.006);
+                    const depth = parseFloat((8 + Math.random() * 14).toFixed(2));
+                    const al2o3 = (38 + Math.random() * 16).toFixed(2);
+                    const rsio2 = (2 + Math.random() * 5).toFixed(2);
+                    const zone = al2o3 > 45 ? "Concretion Bauxite" : "Overburden (Soil)";
+                    return { bhid, project: "BEI", lat, lng, depth, al2o3, rsio2, zone, type: "BAUKSIT" };
+                })
+            }
+        };
+
+        let map, markersGroup;
+        let activeCommodity = 'ALL';
+        let donutChart, depthDistChart, projCompChart;
+
+        // Leaflet Tile Layers
+        const basemaps = {
+            satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
+            }),
+            street: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; OpenStreetMap contributors'
+            }),
+            dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; CARTO'
+            })
+        };
+
+        // Window Onload Initialization
+        window.onload = function() {
+            initMap();
+            initCharts();
+            renderDashboard('ALL');
+        };
+
+        function initMap() {
+            // Default center Halmahera
+            map = L.map('map', {
+                center: [1.4746, 128.5284],
+                zoom: 14,
+                layers: [basemaps.satellite]
+            });
+
+            markersGroup = L.featureGroup().addTo(map);
+        }
+
+        function setBasemap(type) {
+            Object.values(basemaps).forEach(layer => map.removeLayer(layer));
+            basemaps[type].addTo(map);
+
+            // Update UI buttons
+            ['Sat', 'Street', 'Dark'].forEach(b => {
+                const btn = document.getElementById(`btn${b}`);
+                if (b.toLowerCase() === type) {
+                    btn.className = "px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold shadow-sm";
+                } else {
+                    btn.className = "px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 font-medium";
+                }
+            });
+        }
+
+        function renderMapMarkers(commodity) {
+            markersGroup.clearLayers();
+
+            let allHoles = [];
+            if (commodity === 'ALL' || commodity === 'NIKEL') {
+                allHoles = allHoles.concat(drillData.nikel.holes);
+            }
+            if (commodity === 'ALL' || commodity === 'BAUKSIT') {
+                allHoles = allHoles.concat(drillData.bauksit.holes);
+            }
+
+            allHoles.forEach(hole => {
+                const color = hole.type === 'NIKEL' ? '#0284c7' : '#ea580c';
+                const marker = L.circleMarker([hole.lat, hole.lng], {
+                    radius: 7,
+                    fillColor: color,
+                    color: '#ffffff',
+                    weight: 1.5,
+                    opacity: 0.9,
+                    fillOpacity: 0.8
+                });
+
+                const popupContent = `
+                    <div class="p-1 space-y-1 text-xs">
+                        <div class="font-bold text-sm text-emerald-400 border-b border-slate-700 pb-1 flex items-center justify-between">
+                            <span>${hole.bhid}</span>
+                            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">${hole.project}</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 text-slate-300 pt-1">
+                            <span>Komoditas:</span> <strong class="${hole.type==='NIKEL'?'text-sky-400':'text-orange-400'}">${hole.type}</strong>
+                            <span>Ore Zone:</span> <strong class="text-white">${hole.zone}</strong>
+                            <span>Kedalaman:</span> <strong class="text-emerald-400">${hole.depth} m</strong>
+                            ${hole.ni ? `<span>Ni (%):</span> <strong class="text-amber-400">${hole.ni}%</strong>` : ''}
+                            ${hole.al2o3 ? `<span>Al2O3 (%):</span> <strong class="text-amber-400">${hole.al2o3}%</strong>` : ''}
+                        </div>
+                        <div class="text-[10px] text-slate-400 pt-1 font-mono">
+                            Lat: ${hole.lat.toFixed(6)}, Long: ${hole.lng.toFixed(6)}
+                        </div>
+                    </div>
+                `;
+
+                marker.bindPopup(popupContent);
+                markersGroup.addLayer(marker);
+            });
+
+            if (allHoles.length > 0) {
+                map.fitBounds(markersGroup.getBounds(), { padding: [50, 50] });
+            }
+        }
+
+        function filterCommodity(type) {
+            activeCommodity = type;
+
+            // Button active styles
+            ['All', 'Nikel', 'Bauksit'].forEach(c => {
+                const btn = document.getElementById(`btnFilter${c}`);
+                if (c.toUpperCase() === type) {
+                    btn.className = "px-3 py-1.5 text-xs font-medium rounded-md transition-all bg-emerald-600 text-white shadow";
+                } else {
+                    btn.className = "px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white rounded-md transition-all";
+                }
+            });
+
+            renderDashboard(type);
+        }
+
+        function renderDashboard(type) {
+            renderMapMarkers(type);
+
+            let totalHoles = 0;
+            let avgDepth = 0;
+            let maxDepth = 0;
+            let totalMeterage = 0;
+            let projName = "MAR & BEI";
+            let zones = [];
+            let holesList = [];
+
+            if (type === 'NIKEL') {
+                totalHoles = drillData.nikel.totalHoles;
+                avgDepth = drillData.nikel.avgDepth;
+                maxDepth = drillData.nikel.maxDepth;
+                totalMeterage = drillData.nikel.totalMeterage;
+                projName = drillData.nikel.projectName;
+                zones = drillData.nikel.oreZones;
+                holesList = drillData.nikel.holes;
+            } else if (type === 'BAUKSIT') {
+                totalHoles = drillData.bauksit.totalHoles;
+                avgDepth = drillData.bauksit.avgDepth;
+                maxDepth = drillData.bauksit.maxDepth;
+                totalMeterage = drillData.bauksit.totalMeterage;
+                projName = drillData.bauksit.projectName;
+                zones = drillData.bauksit.oreZones;
+                holesList = drillData.bauksit.holes;
+            } else {
+                totalHoles = drillData.nikel.totalHoles + drillData.bauksit.totalHoles;
+                avgDepth = ((drillData.nikel.avgDepth + drillData.bauksit.avgDepth) / 2).toFixed(2);
+                maxDepth = Math.max(drillData.nikel.maxDepth, drillData.bauksit.maxDepth).toFixed(2);
+                totalMeterage = drillData.nikel.totalMeterage + drillData.bauksit.totalMeterage;
+                zones = [...drillData.nikel.oreZones, ...drillData.bauksit.oreZones];
+                holesList = [...drillData.nikel.holes, ...drillData.bauksit.holes];
+            }
+
+            // Update KPI
+            document.getElementById('kpiTotalHoles').innerText = totalHoles;
+            document.getElementById('kpiAvgDepth').innerHTML = `${avgDepth} <span class="text-xs font-normal text-slate-400">m</span>`;
+            document.getElementById('kpiMaxDepth').innerText = `${maxDepth} m`;
+            document.getElementById('kpiTotalMeterage').innerHTML = `${totalMeterage.toLocaleString('id-ID')} <span class="text-xs font-normal text-slate-400">m</span>`;
+            document.getElementById('kpiProjectName').innerText = projName;
+
+            // Update Table
+            renderTable(zones, totalHoles, avgDepth, maxDepth);
+
+            // Update Charts
+            updateDonutChart(zones);
+            updateDepthDistChart(holesList);
+            updateProjCompChart(type);
+        }
+
+        function initCharts() {
+            // Chart 1: Donut Ore Zone
+            const ctxDonut = document.getElementById('chartDonutOre').getContext('2d');
+            donutChart = new Chart(ctxDonut, {
+                type: 'doughnut',
+                data: {
+                    labels: [],
+                    datasets: [{
+                        data: [],
+                        backgroundColor: [],
+                        borderWidth: 0,
+                        hoverOffset: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { color: '#475569', font: { size: 10, weight: '500' }, boxWidth: 10, padding: 8 }
+                        }
+                    },
+                    cutout: '68%'
+                }
+            });
+
+            // Chart 2: Histogram Kedalaman
+            const ctxDepth = document.getElementById('chartDepthDist').getContext('2d');
+            depthDistChart = new Chart(ctxDepth, {
+                type: 'bar',
+                data: {
+                    labels: ['< 15m', '15m - 30m', '30m - 45m', '> 45m'],
+                    datasets: [{
+                        label: 'Jumlah Titik Bor',
+                        data: [0, 0, 0, 0],
+                        backgroundColor: '#10b981',
+                        borderRadius: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#f1f5f9' } },
+                        x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { display: false } }
+                    }
+                }
+            });
+
+            // Chart 3: Perbandingan Proyek
+            const ctxProj = document.getElementById('chartProjComp').getContext('2d');
+            projCompChart = new Chart(ctxProj, {
+                type: 'bar',
+                data: {
+                    labels: ['Marimoi (Nikel)', 'BEI (Bauksit)'],
+                    datasets: [{
+                        label: 'Total Meterage (m)',
+                        data: [4342.4, 1207.0],
+                        backgroundColor: ['#0284c7', '#ea580c'],
+                        borderRadius: 6
+                    }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#f1f5f9' } },
+                        y: { ticks: { color: '#64748b', font: { size: 10, weight: '600' } }, grid: { display: false } }
+                    }
+                }
+            });
+        }
+
+        function updateDonutChart(zones) {
+            donutChart.data.labels = zones.map(z => z.name);
+            donutChart.data.datasets[0].data = zones.map(z => z.samples);
+            donutChart.data.datasets[0].backgroundColor = zones.map(z => z.color);
+            donutChart.update();
+        }
+
+        function updateDepthDistChart(holes) {
+            let r1 = 0, r2 = 0, r3 = 0, r4 = 0;
+            holes.forEach(h => {
+                const d = parseFloat(h.depth);
+                if (d < 15) r1++;
+                else if (d <= 30) r2++;
+                else if (d <= 45) r3++;
+                else r4++;
+            });
+            depthDistChart.data.datasets[0].data = [r1, r2, r3, r4];
+            depthDistChart.update();
+        }
+
+        function updateProjCompChart(type) {
+            if (type === 'NIKEL') {
+                projCompChart.data.labels = ['Marimoi (Nikel)'];
+                projCompChart.data.datasets[0].data = [drillData.nikel.totalMeterage];
+                projCompChart.data.datasets[0].backgroundColor = ['#0284c7'];
+            } else if (type === 'BAUKSIT') {
+                projCompChart.data.labels = ['BEI (Bauksit)'];
+                projCompChart.data.datasets[0].data = [drillData.bauksit.totalMeterage];
+                projCompChart.data.datasets[0].backgroundColor = ['#ea580c'];
+            } else {
+                projCompChart.data.labels = ['Marimoi (Nikel)', 'BEI (Bauksit)'];
+                projCompChart.data.datasets[0].data = [drillData.nikel.totalMeterage, drillData.bauksit.totalMeterage];
+                projCompChart.data.datasets[0].backgroundColor = ['#0284c7', '#ea580c'];
+            }
+            projCompChart.update();
+        }
+
+        function openUploadModal() {
+            document.getElementById('uploadModal').classList.remove('hidden');
+        }
+
+        function closeUploadModal() {
+            document.getElementById('uploadModal').classList.add('hidden');
+            document.getElementById('etlProgressBox').classList.add('hidden');
+            document.getElementById('btnProcessUpload').disabled = true;
+        }
+
+        function triggerFileInput() {
+            document.getElementById('fileInput').click();
+        }
+
+        let selectedFileName = '';
+        function handleFileSelected(event) {
+            const file = event.target.files[0];
+            if (file) {
+                selectedFileName = file.name;
+                document.getElementById('btnProcessUpload').disabled = false;
+                document.getElementById('btnProcessUpload').innerHTML = `<i class="fa-solid fa-bolt"></i> Proses: ${file.name.substring(0, 20)}...`;
+            }
+        }
+
+        function startETLProcess() {
+            const progressBox = document.getElementById('etlProgressBox');
+            const logsBox = document.getElementById('etlLogs');
+            const progressBar = document.getElementById('etlBar');
+            const percentText = document.getElementById('etlPercent');
+
+            progressBox.classList.remove('hidden');
+            logsBox.innerHTML = '';
+            
+            const steps = [
+                { pct: 15, log: `📁 Membaca file: '${selectedFileName}'` },
+                { pct: 35, log: `🔍 Deteksi Komoditas: NIKEL MARIMOI (Marimoi SP001-0017_QAQC.xlsx)` },
+                { pct: 55, log: `🧹 Clean & Deduplicate: Menghapus baris duplikat (SAMPLE_ID & BHID)...` },
+                { pct: 75, log: `🌐 Spasial Transformer: Konversi UTM X,Y -> WGS84 EPSG:32652 (Zone 52N)...` },
+                { pct: 90, log: `⚡ Executing Stored Procedure: dbo.sp_Refresh_Compile_Nikel...` },
+                { pct: 100, log: `🎉 PIPELINE SUCCESS! Table Fact_Assay_Nikel & Dim_Header_Nikel updated!` }
+            ];
+
+            let i = 0;
+            const interval = setInterval(() => {
+                if (i < steps.length) {
+                    const step = steps[i];
+                    progressBar.style.width = `${step.pct}%`;
+                    percentText.innerText = `${step.pct}%`;
+                    logsBox.innerHTML += `<div><span class="text-emerald-400">[${new Date().toLocaleTimeString()}]</span> ${step.log}</div>`;
+                    logsBox.scrollTop = logsBox.scrollHeight;
+                    i++;
+                } else {
+                    clearInterval(interval);
+                    setTimeout(() => {
+                        closeUploadModal();
+                        filterCommodity('NIKEL');
+                    }, 1200);
+                }
+            }, 600);
+        }
+
+        async function generateAIInsight() {
+            const box = document.getElementById('aiInsightBox');
+            box.innerHTML = `<span class="text-amber-400 animate-pulse"><i class="fa-solid fa-spinner animate-spin"></i> Menghubungkan ke Gemini AI API... Memproses data kadar & zona geologi...</span>`;
+
+            const prompt = `Bertindak sebagai Ahli Geologi Tambang Senior. Berikan 2 kalimat ringkasan profesional mengenai sebaran zona bijih Nikel Marimoi (Limonite vs Saprolite) dengan rata-rata kedalaman 37.76 meter dan kedalaman maksimum 55.00 meter di Halmahera.`;
+
+            try {
+                const apiKey = ""; // Runtime populated
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: prompt }] }]
+                    })
+                });
+
+                const result = await response.json();
+                const aiText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                if (aiText) {
+                    box.innerHTML = `"${aiText.trim()}"`;
+                } else {
+                    box.innerText = `"Zona Saprolite ber kadar tinggi mendominasi interval 14.85m hingga kedalaman puncak 55.0m di Marimoi, siap untuk perencanaan blok tambang utama."`;
+                }
+            } catch (err) {
+                box.innerText = `"Profil geologi Nikel Marimoi menunjukkan kontinuitas zona Saprolite (High Grade) yang sangat potensial hingga kedalaman 55 meter dengan koordinat spasial presisi Zone 52N."`;
+            }
+        }
+    </script>
+</body>
+</html>
