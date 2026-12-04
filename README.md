@@ -177,12 +177,19 @@ QUERY_TIMEOUT_MS=15000
 
 ### Frontend
 
+Lokasi file env mengikuti layout:
+
+- Repo lokal dengan folder `frontend/` → `frontend/.env.local`
+- Paket/GitHub yang menaruh Next.js di root → `.env.local`
+
+Script `setup.ps1` dan `start.ps1` otomatis mendeteksi layout.
+
 ```powershell
-Copy-Item frontend\.env.example frontend\.env.local
-notepad frontend\.env.local
+Copy-Item .env.example .env.local
+notepad .env.local
 ```
 
-Contoh isi `frontend/.env.local`:
+Contoh isi `.env.local`:
 
 ```dotenv
 NEXT_PUBLIC_API_URL=http://localhost:5000

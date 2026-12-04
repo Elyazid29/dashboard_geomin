@@ -2,6 +2,13 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
+# Dukung dua layout: repo lokal dengan folder frontend/, atau paket/GitHub
+# yang menaruh Next.js langsung di root.
+$frontendDir = Join-Path $root "frontend"
+if (-not (Test-Path (Join-Path $frontendDir "package.json"))) {
+    $frontendDir = $root
+}
+
 function Test-PortInUse([int]$Port) {
     return [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
 }
@@ -15,9 +22,9 @@ if (Test-PortInUse 3000) {
     exit 1
 }
 
-if (-not (Test-Path (Join-Path $root "frontend\.next\BUILD_ID"))) {
+if (-not (Test-Path (Join-Path $frontendDir ".next\BUILD_ID"))) {
     Write-Host "Build frontend dulu..." -ForegroundColor Cyan
-    Push-Location (Join-Path $root "frontend")
+    Push-Location $frontendDir
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
     Pop-Location
@@ -29,7 +36,7 @@ Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit", "-Command", "S
 Start-Sleep -Seconds 2
 
 Write-Host "Menjalankan frontend..." -ForegroundColor Cyan
-Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit", "-Command", "Set-Location '$root\frontend'; npm.cmd start" -WindowStyle Normal
+Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit", "-Command", "Set-Location '$frontendDir'; npm.cmd start" -WindowStyle Normal
 
 Start-Sleep -Seconds 4
 Start-Process "http://localhost:3000"

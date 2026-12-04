@@ -1,6 +1,13 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location (Join-Path $root "frontend")
+
+# Dukung dua layout: repo lokal dengan folder frontend/, atau paket/GitHub
+# yang menaruh Next.js langsung di root.
+$frontendDir = Join-Path $root "frontend"
+if (-not (Test-Path (Join-Path $frontendDir "package.json"))) {
+    $frontendDir = $root
+}
+Set-Location $frontendDir
 
 $logDir = Join-Path $root "logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }

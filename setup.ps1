@@ -11,6 +11,13 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
+# Dukung dua layout: repo lokal dengan folder frontend/, atau paket/GitHub
+# yang menaruh Next.js langsung di root.
+$frontendDir = Join-Path $root "frontend"
+if (-not (Test-Path (Join-Path $frontendDir "package.json"))) {
+    $frontendDir = $root
+}
+
 function Write-Step([string]$Message) {
     Write-Host ""
     Write-Host "=== $Message ===" -ForegroundColor Cyan
@@ -142,16 +149,16 @@ if (-not (Test-Path $backendEnvPath)) {
     Write-Host "Sudah ada: backend\.env (tidak ditimpa)"
 }
 
-$frontendEnvPath = Join-Path $root "frontend\.env.local"
+$frontendEnvPath = Join-Path $frontendDir ".env.local"
 if (-not (Test-Path $frontendEnvPath)) {
     $frontendEnv = @(
         "NEXT_PUBLIC_API_URL=http://localhost:5000",
         "NEXT_PUBLIC_POWERBI_EMBED_URL="
     )
     Set-Content -Path $frontendEnvPath -Value $frontendEnv -Encoding UTF8
-    Write-Host "Dibuat: frontend\.env.local"
+    Write-Host "Dibuat: $frontendEnvPath"
 } else {
-    Write-Host "Sudah ada: frontend\.env.local (tidak ditimpa)"
+    Write-Host "Sudah ada: $frontendEnvPath (tidak ditimpa)"
 }
 
 if (-not $SkipInstall) {
@@ -162,7 +169,7 @@ if (-not $SkipInstall) {
     Pop-Location
 
     Write-Step "Install dependency frontend"
-    Push-Location (Join-Path $root "frontend")
+    Push-Location $frontendDir
     & npm.cmd install
     if ($LASTEXITCODE -ne 0) { Pop-Location; Fail "npm install frontend gagal." }
     & npm.cmd run build
