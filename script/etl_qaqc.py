@@ -3,7 +3,9 @@ import glob
 import pandas as pd
 import pyodbc
 
-QAQC_FOLDER = r"C:\magang\dashboard\raw"
+QAQC_FOLDER = os.environ.get('RAW_FOLDER') or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "raw"))
+DB_SERVER = os.environ.get('DB_SERVER', r'localhost\SQLEXPRESS')
+DB_DATABASE = os.environ.get('DB_DATABASE', 'geomin')
 
 REQUIRED_COLUMNS = [
     'SEND_DATE', 'PROJECT', 'DESPATCH_ID', 'LAB_ID', 'RECEIPT_DATE', 'LAB_DATE', 'REPORTDATE',
@@ -60,11 +62,11 @@ def get_db_connection():
     ]
     for driver in driver_candidates:
         try:
-            conn_str = f'DRIVER={driver};SERVER=DESKTOP-JC2RL8F\\SQLEXPRESS;DATABASE=geomin;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;'
+            conn_str = f'DRIVER={driver};SERVER={DB_SERVER};DATABASE={DB_DATABASE};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;'
             return pyodbc.connect(conn_str)
         except Exception:
             try:
-                conn_str = f'DRIVER={driver};SERVER=DESKTOP-JC2RL8F\\SQLEXPRESS;DATABASE=geomin;Trusted_Connection=yes;'
+                conn_str = f'DRIVER={driver};SERVER={DB_SERVER};DATABASE={DB_DATABASE};Trusted_Connection=yes;'
                 return pyodbc.connect(conn_str)
             except Exception:
                 continue

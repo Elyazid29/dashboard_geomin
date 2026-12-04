@@ -34,12 +34,7 @@ export default function LoginPage() {
     try {
       const result = await login(username, password);
       if (result.success) {
-        // Redirect according to role
-        if (username === 'geologist') {
-          router.push('/input-data');
-        } else {
-          router.push('/dashboard');
-        }
+        router.push('/dashboard');
       } else {
         setError(result.message || 'Login gagal.');
       }
@@ -97,7 +92,7 @@ export default function LoginPage() {
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="admin / geologist / management"
+                  placeholder="admin / user"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none transition"
                   required
                 />
@@ -179,7 +174,7 @@ export default function LoginPage() {
         <div className="mt-5 text-center text-xs text-slate-400">
           <p className="flex items-center justify-center gap-1.5">
             <Database size={12} className="text-emerald-400" />
-            <span>SQL Server Database: <strong>DESKTOP-JC2RL8F\SQLEXPRESS</strong> (geomin)</span>
+            <span>Koneksi database: <strong>geomin</strong></span>
           </p>
         </div>
       </div>

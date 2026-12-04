@@ -11,7 +11,33 @@ const sql = require('msnodesqlv8');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'geomin_antigravity_jwt_super_secret_key_2026';
+const JWT_SECRET = process.env.JWT_SECRET || 'change_me_in_production';
+const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://localhost:3000';
+const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 15000);
+
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+
+function loginRateLimit(req, res, next) {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const rec = loginAttempts.get(key) || { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    if (now > rec.resetAt) {
+        rec.count = 0;
+        rec.resetAt = now + LOGIN_WINDOW_MS;
+    }
+    rec.count += 1;
+    loginAttempts.set(key, rec);
+    if (rec.count > LOGIN_MAX_ATTEMPTS) {
+        const retry = Math.ceil((rec.resetAt - now) / 1000);
+        return res.status(429).json({
+            success: false,
+            message: `Terlalu banyak percobaan login. Coba lagi dalam ${retry} detik.`
+        });
+    }
+    next();
+}
 
 // Batas wilayah kerja IUP Antam (Kalimantan, Sulawesi, Maluku Utara) untuk validasi koordinat.
 const INDONESIA_BOUNDS = { minLat: -12, maxLat: 8, minLon: 94, maxLon: 142 };
@@ -23,11 +49,85 @@ const toNum = (value, fallback = 0) => {
     return Number.isFinite(n) ? n : fallback;
 };
 
-app.use(cors());
+// Filter periode: terima tanggal YYYY-MM-DD saja, tolak format lain.
+const dateParam = (value) => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const d = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === value ? value : null;
+};
+
+const dateWhere = (alias, from, to, params) => {
+    let sql = '';
+    if (from) {
+        sql += ` AND ${alias}.TanggalMulai >= ?`;
+        params.push(from);
+    }
+    if (to) {
+        sql += ` AND ${alias}.TanggalMulai <= ?`;
+        params.push(to);
+    }
+    return sql;
+};
+
+const isoDate = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'string') return value.slice(0, 10);
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    const d = new Date(value);
+    return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : null;
+};
+
+app.use(cors({
+    origin: (origin, callback) => {
+        // Izinkan request tanpa Origin (health check/server-side) dan origin frontend resmi saja.
+        if (!origin || origin === ALLOWED_ORIGIN) return callback(null, true);
+        return callback(null, false);
+    },
+    credentials: true
+}));
 app.use(express.json());
 
+// Cache ringan untuk endpoint dashboard yang query SQL-nya berat.
+// TTL pendek: navigator bolak-balik langsung cepat, tapi ETL/manual entry
+// langsung membatalkan cache supaya data tidak basi.
+const DASHBOARD_CACHE_TTL_MS = Number(process.env.DASHBOARD_CACHE_TTL_MS || 30000);
+const dashboardCache = new Map();
+const CACHED_GET_PATHS = new Set([
+    '/api/projects',
+    '/api/date-range',
+    '/api/resume-dashboard',
+    '/api/qc-matrix',
+    '/api/map-data'
+]);
+
+function clearDashboardCache() {
+    dashboardCache.clear();
+}
+
+app.use((req, res, next) => {
+    if (req.method !== 'GET' || !CACHED_GET_PATHS.has(req.path)) return next();
+
+    const key = req.originalUrl;
+    const hit = dashboardCache.get(key);
+    if (hit && Date.now() - hit.at < DASHBOARD_CACHE_TTL_MS) {
+        res.set('X-Dashboard-Cache', 'HIT');
+        return res.json(hit.body);
+    }
+
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+        if (res.statusCode === 200 && body && body.success !== false) {
+            dashboardCache.set(key, { at: Date.now(), body });
+        }
+        return originalJson(body);
+    };
+    next();
+});
+
 // Raw uploads directory
-const RAW_DIR = path.resolve(__dirname, '..', 'raw');
+const RAW_DIR = process.env.RAW_FOLDER
+    ? path.resolve(process.env.RAW_FOLDER)
+    : path.resolve(__dirname, '..', 'raw');
 if (!fs.existsSync(RAW_DIR)) {
     fs.mkdirSync(RAW_DIR, { recursive: true });
 }
@@ -49,7 +149,7 @@ const upload = multer({
 });
 
 // Database connection configuration
-const SERVER = process.env.DB_SERVER || 'DESKTOP-JC2RL8F\\SQLEXPRESS';
+const SERVER = process.env.DB_SERVER || 'localhost\\SQLEXPRESS';
 const DATABASE = process.env.DB_DATABASE || 'geomin';
 const DRIVER_REGISTRY_PATHS = [
     'HKLM\\SOFTWARE\\ODBC\\ODBCINST.INI\\ODBC Drivers',
@@ -58,6 +158,8 @@ const DRIVER_REGISTRY_PATHS = [
 
 let activeConnection = null;
 let lastConnectionError = null;
+let connectingPromise = null;
+let queryQueue = Promise.resolve();
 
 function getInstalledOdbcDrivers() {
     if (process.platform !== 'win32') return ['SQL Server'];
@@ -93,39 +195,51 @@ function getConnectionCandidates() {
 }
 
 async function connectWithRetry() {
-    let candidates;
-    try {
-        candidates = getConnectionCandidates();
-    } catch (error) {
-        lastConnectionError = error;
-        console.error(`❌ Gagal memeriksa driver ODBC: ${error.message}`);
-        return;
-    }
+    // Hanya satu koneksi aktif. Request bersamaan menunggu promise yang sama.
+    if (activeConnection) return;
+    if (connectingPromise) return connectingPromise;
 
-    if (candidates.length === 0) {
-        lastConnectionError = new Error('Tidak ada ODBC Driver 17/18 atau SQL Server yang terdaftar.');
-        console.error(`❌ ${lastConnectionError.message}`);
-        return;
-    }
-
-    for (const connectionString of candidates) {
+    connectingPromise = (async () => {
+        let candidates;
         try {
-            activeConnection = await sql.promises.open(connectionString);
-            lastConnectionError = null;
-            console.log(`✅ Terhubung ke database ${DATABASE} via Windows Authentication.`);
-            return;
+            candidates = getConnectionCandidates();
         } catch (error) {
             lastConnectionError = error;
+            console.error(`❌ Gagal memeriksa driver ODBC: ${error.message}`);
+            return;
         }
+
+        if (candidates.length === 0) {
+            lastConnectionError = new Error('Tidak ada ODBC Driver 17/18 atau SQL Server yang terdaftar.');
+            console.error(`❌ ${lastConnectionError.message}`);
+            return;
+        }
+
+        for (const connectionString of candidates) {
+            try {
+                activeConnection = await sql.promises.open(connectionString);
+                lastConnectionError = null;
+                console.log(`✅ Terhubung ke database ${DATABASE} via Windows Authentication.`);
+                return;
+            } catch (error) {
+                lastConnectionError = error;
+            }
+        }
+        console.error('❌ Semua driver ODBC gagal terhubung ke SQL Server.');
+    })();
+
+    try {
+        await connectingPromise;
+    } finally {
+        connectingPromise = null;
     }
-    console.error('❌ Semua driver ODBC gagal terhubung ke SQL Server.');
 }
 
 connectWithRetry();
 
 // ==============================================================================
 // AUTO-MIGRASI MODEL ROLE (2 role: Admin & User)
-// Menormalkan role lama (Geologist/Management) -> User dan memastikan akun demo.
+// Hapus akun lama yang tidak dipakai dan pastikan akun demo ada.
 // ==============================================================================
 async function ensureRoleModel() {
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -134,7 +248,7 @@ async function ensureRoleModel() {
     }
     if (!activeConnection) return;
     try {
-        await runQuery(`UPDATE dbo.Users SET Role = 'User' WHERE Role IN ('Geologist', 'Management')`);
+        await runQuery(`DELETE FROM dbo.Users WHERE Username IN ('geologist', 'management')`);
         const admin = await runQuery(`SELECT COUNT(*) AS n FROM dbo.Users WHERE Username = 'admin'`);
         if (admin.first[0].n === 0) {
             await runQuery(`INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role) VALUES ('admin', 'admin123', 'Chief Administrator', 'Admin')`);
@@ -145,33 +259,48 @@ async function ensureRoleModel() {
         } else {
             await runQuery(`UPDATE dbo.Users SET Role = 'User' WHERE Username = 'user'`);
         }
-        console.log('✅ Auto-migrasi role selesai (Admin & User).');
+        console.log('✅ Model role siap (Admin & User).');
     } catch (err) {
         console.error('⚠️ Auto-migrasi role gagal:', err.message);
     }
 }
 ensureRoleModel();
 
-// Helper to execute SQL queries
+// Helper to execute SQL queries.
+// Satu koneksi ODBC tidak boleh menerima dua perintah bersamaan. Semua query
+// dan antre. Jangan putus koneksi saat "busy"/timeout: koneksi lama masih
+// dipakai query sebelumnya, dan koneksi baru memicu error berantai.
 async function runQuery(queryString, params = []) {
-    if (!activeConnection) {
-        await connectWithRetry();
-    }
-    if (!activeConnection) {
-        throw new Error(`Koneksi database tidak tersedia: ${lastConnectionError ? lastConnectionError.message : 'Unknown'}`);
-    }
-    try {
-        if (params.length > 0) {
-            return await activeConnection.promises.query(queryString, params);
+    const execute = async () => {
+        if (!activeConnection) {
+            await connectWithRetry();
         }
-        return await activeConnection.promises.query(queryString);
-    } catch (err) {
-        // Reset on network/fatal disconnect
-        if (/connection|network|communication/i.test(err.message)) {
-            activeConnection = null;
+        if (!activeConnection) {
+            throw new Error(`Koneksi database tidak tersedia: ${lastConnectionError ? lastConnectionError.message : 'Unknown'}`);
         }
-        throw err;
-    }
+
+        // Timeout di sisi driver/SQL Server (detik). Jangan pakai timeoutMs
+        // client-side: driver berhenti membaca hasil tapi query server tetap
+        // berjalan, sehingga koneksi berikutnya kena "Connection is busy".
+        const queryObject = {
+            query_str: queryString,
+            query_timeout: Math.max(1, Math.ceil(QUERY_TIMEOUT_MS / 1000))
+        };
+
+        try {
+            return await activeConnection.promises.query(queryObject, params);
+        } catch (err) {
+            // Putuskan koneksi hanya untuk kegagalan jaringan/fatal.
+            if (/communication link failure|08S01|network|connection is closed/i.test(err.message)) {
+                activeConnection = null;
+            }
+            throw err;
+        }
+    };
+
+    const result = queryQueue.then(execute, execute);
+    queryQueue = result.then(() => undefined, () => undefined);
+    return result;
 }
 
 // Authentication Middleware
@@ -209,7 +338,7 @@ function requireRole(...roles) {
 // ==============================================================================
 
 // POST /api/auth/login
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     const { username, password } = req.body;
     if (!username || !password) {
         return res.status(400).json({ success: false, message: 'Username dan password wajib diisi.' });
@@ -250,7 +379,7 @@ app.post('/api/auth/login', async (req, res) => {
         });
     } catch (err) {
         console.error('Login error:', err);
-        res.status(500).json({ success: false, message: 'Gagal melakukan login.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal melakukan login.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -268,7 +397,7 @@ app.get('/api/auth/users', authenticateToken, requireRole('Admin'), async (req, 
         const result = await runQuery(`SELECT UserID, Username, FullName, Role, CreatedAt FROM dbo.Users ORDER BY UserID`);
         res.json({ success: true, data: result.first });
     } catch (err) {
-        res.status(500).json({ success: false, message: 'Gagal mengambil data user.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil data user.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -322,6 +451,7 @@ app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.
 
     processInstance.on('close', (code) => {
         if (code === 0) {
+            clearDashboardCache();
             res.json({
                 success: true,
                 message: `File '${req.file.originalname}' berhasil diunggah dan seluruh Pipeline ETL sukses diproses!`,
@@ -401,6 +531,7 @@ app.post('/api/manual-entry', authenticateToken, requireRole('Admin', 'User'), a
             ]);
         }
 
+        clearDashboardCache();
         res.json({
             success: true,
             message: `Titik bor ${bhid} (${commodity}) berhasil disimpan ke database.`,
@@ -408,7 +539,7 @@ app.post('/api/manual-entry', authenticateToken, requireRole('Admin', 'User'), a
         });
     } catch (err) {
         console.error('Manual entry error:', err);
-        res.status(500).json({ success: false, message: 'Gagal menyimpan data manual.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal menyimpan data manual.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -443,6 +574,7 @@ app.post('/api/sync-etl', authenticateToken, requireRole('Admin', 'User'), (req,
     processInstance.on('close', (code) => {
         console.log(`ETL Process exited with code ${code}`);
         if (code === 0) {
+            clearDashboardCache();
             res.json({
                 success: true,
                 message: 'Seluruh Pipeline ETL selesai dengan sukses!',
@@ -529,7 +661,7 @@ app.get('/api/projects', async (req, res) => {
         });
     } catch (err) {
         console.error('Error /api/projects:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil data proyek.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil data proyek.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -601,7 +733,32 @@ app.get('/api/files', (req, res) => {
         });
     } catch (err) {
         console.error('Error /api/files:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil daftar file.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil daftar file.', error: 'INTERNAL_ERROR' });
+    }
+});
+
+// GET /api/date-range (Rentang tanggal pemboran yang tersedia untuk filter periode)
+app.get('/api/date-range', async (req, res) => {
+    try {
+        // Rentang harus mengikuti data yang benar-benar tampil di dashboard (RKAB 2026).
+        const result = await runQuery(`
+            SELECT
+                MIN(TanggalMulai) AS minDate,
+                MAX(TanggalMulai) AS maxDate,
+                COUNT(TanggalMulai) AS totalWithDate
+            FROM dbo.vw_Unified_Map_Geomin
+            WHERE TanggalMulai IS NOT NULL
+        `);
+        const row = (result.first || [])[0] || {};
+        res.json({
+            success: true,
+            minDate: isoDate(row.minDate),
+            maxDate: isoDate(row.maxDate),
+            totalWithDate: Number(row.totalWithDate) || 0
+        });
+    } catch (err) {
+        console.error('Error /api/date-range:', err);
+        res.status(500).json({ success: false, message: 'Gagal mengambil rentang tanggal.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -609,6 +766,8 @@ app.get('/api/files', (req, res) => {
 // GET /api/resume-dashboard (Widget Gauge Chart RKAB Plan vs Actual, dinamis per proyek & agregasi komoditas)
 app.get('/api/resume-dashboard', async (req, res) => {
     let { project } = req.query;
+    const from = dateParam(req.query.from);
+    const to = dateParam(req.query.to);
 
     if (project) {
         const pUpper = project.trim().toUpperCase();
@@ -624,21 +783,42 @@ app.get('/api/resume-dashboard', async (req, res) => {
     };
 
     try {
-        // Query semua proyek dari vw_Resume_Dashboard SQL Server
-        const queryRes = await runQuery(`
-            SELECT 
-                Tahun,
-                PROJECT,
-                Komoditas,
-                Total_Realisasi_Meter,
-                Total_Realisasi_Titik,
-                Target_Meter_Bor,
-                Target_Jumlah_Titik,
-                Progress_Meter_Pct,
-                Progress_Titik_Pct
-            FROM dbo.vw_Resume_Dashboard
+        // Sama seperti vw_Resume_Dashboard, tapi realisasi bisa dibatasi periode tanggal.
+        // Target RKAB tahunan tetap utuh; hanya realisasi yang dipotong periode.
+        const params = [];
+        let resumeQuery = `
+            WITH Realisasi AS (
+                SELECT
+                    PROJECT,
+                    MAX(Komoditas) AS Komoditas,
+                    COUNT(DISTINCT BHID) AS Total_Realisasi_Titik,
+                    ROUND(SUM(Total_Depth), 2) AS Total_Realisasi_Meter
+                FROM dbo.vw_Unified_Map_Geomin m
+                WHERE Flag_RKAB = 1 AND Tahun = 2026
+        `;
+        resumeQuery += dateWhere('m', from, to, params);
+        resumeQuery += `
+                GROUP BY PROJECT
+            ), Rencana AS (
+                SELECT Tahun, PROJECT, Komoditas, Target_Meter_Bor, Target_Jumlah_Titik
+                FROM dbo.Dim_Plan_Tahunan
+                WHERE PROJECT <> 'ALL' AND PROJECT NOT IN ('PMI', 'MIT')
+            )
+            SELECT
+                ISNULL(p.Tahun, 2026) AS Tahun,
+                COALESCE(r.PROJECT, p.PROJECT) AS PROJECT,
+                COALESCE(r.Komoditas, p.Komoditas) AS Komoditas,
+                ISNULL(r.Total_Realisasi_Meter, 0) AS Total_Realisasi_Meter,
+                ISNULL(r.Total_Realisasi_Titik, 0) AS Total_Realisasi_Titik,
+                ISNULL(p.Target_Meter_Bor, 0) AS Target_Meter_Bor,
+                ISNULL(p.Target_Jumlah_Titik, 0) AS Target_Jumlah_Titik,
+                ROUND((ISNULL(r.Total_Realisasi_Meter, 0) / NULLIF(p.Target_Meter_Bor, 0)) * 100, 2) AS Progress_Meter_Pct,
+                ROUND((CAST(ISNULL(r.Total_Realisasi_Titik, 0) AS FLOAT) / NULLIF(p.Target_Jumlah_Titik, 0)) * 100, 2) AS Progress_Titik_Pct
+            FROM Rencana p
+            FULL OUTER JOIN Realisasi r ON p.PROJECT = r.PROJECT
             ORDER BY Total_Realisasi_Meter DESC
-        `);
+        `;
+        const queryRes = await runQuery(resumeQuery, params);
 
         const allRows = queryRes.first || [];
 
@@ -767,7 +947,7 @@ app.get('/api/resume-dashboard', async (req, res) => {
         });
     } catch (err) {
         console.error('Error /api/resume-dashboard:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil data resume RKAB.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil data resume RKAB.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -815,13 +995,15 @@ app.get('/api/geology-zones', async (req, res) => {
         res.json({ success: true, total: data.length, data });
     } catch (err) {
         console.error('Error /api/geology-zones:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil data zona geologi.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil data zona geologi.', error: 'INTERNAL_ERROR' });
     }
 });
 
 // GET /api/qc-matrix (Matriks QA/QC Kelengkapan Data per BHID dengan Ore_Zone & Filter Cut-off Grade)
 app.get('/api/qc-matrix', async (req, res) => {
     let { project, minGrade, maxGrade, oreZone } = req.query;
+    const from = dateParam(req.query.from);
+    const to = dateParam(req.query.to);
 
     if (project) {
         const pUpper = project.trim().toUpperCase();
@@ -846,7 +1028,7 @@ app.get('/api/qc-matrix', async (req, res) => {
                 qc.R_SiO2_Count,
                 qc.Status_QC,
                 COALESCE(m.Ore_Zone, 'Waste / Overburden') AS Ore_Zone,
-                COALESCE(m.Kadar_Utama, 0.0) AS Kadar_Utama
+                m.Kadar_Utama
             FROM dbo.vw_QC_Kelengkapan_Data qc
             LEFT JOIN dbo.vw_Unified_Map_Geomin m ON qc.BHID = m.BHID
             WHERE 1=1
@@ -857,6 +1039,8 @@ app.get('/api/qc-matrix', async (req, res) => {
             query += ` AND qc.PROJECT = ?`;
             params.push(project.trim());
         }
+
+        query += dateWhere('qc', from, to, params);
 
         if (minGrade !== undefined && minGrade !== '' && !isNaN(parseFloat(minGrade))) {
             query += ` AND m.Kadar_Utama >= ?`;
@@ -885,13 +1069,15 @@ app.get('/api/qc-matrix', async (req, res) => {
         });
     } catch (err) {
         console.error('Error /api/qc-matrix:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil matriks QA/QC.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil matriks QA/QC.', error: 'INTERNAL_ERROR' });
     }
 });
 
 // GET /api/map-data (Spatial drillholes map data dengan Collar, Geologi, Dens, MC, Sample_Site persis Power BI)
 app.get('/api/map-data', async (req, res) => {
     let { project, minGrade, maxGrade, oreZone } = req.query;
+    const from = dateParam(req.query.from);
+    const to = dateParam(req.query.to);
 
     if (project) {
         const pUpper = project.trim().toUpperCase();
@@ -943,6 +1129,8 @@ app.get('/api/map-data', async (req, res) => {
             params.push(project.trim());
         }
 
+        query += dateWhere('m', from, to, params);
+
         if (minGrade !== undefined && minGrade !== '' && !isNaN(parseFloat(minGrade))) {
             query += ` AND m.Kadar_Utama >= ?`;
             params.push(parseFloat(minGrade));
@@ -990,7 +1178,7 @@ app.get('/api/map-data', async (req, res) => {
         });
     } catch (err) {
         console.error(`❌ Query /api/map-data gagal: ${err.message}`);
-        res.status(500).json({ success: false, message: 'Gagal mengambil data peta dari database.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil data peta dari database.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -1026,6 +1214,31 @@ app.get('/api/data-health', async (req, res) => {
         `);
         const orphanRow = (orphans.first && orphans.first[0]) || {};
 
+        const dates = await runQuery(`
+            SELECT SUM(CASE WHEN TanggalMulai IS NULL THEN 1 ELSE 0 END) AS Missing_Date
+            FROM (
+                SELECT TanggalMulai FROM dbo.Dim_Header_Nikel
+                WHERE Flag_RKAB = 1 AND Tahun = 2026
+                UNION ALL
+                SELECT TanggalMulai FROM dbo.Dim_Header_Bauksit
+                WHERE (Flag_RKAB = 1 OR Flag_RKAB IS NULL) AND Tahun = 2026
+            ) t
+        `);
+        const dateRow = (dates.first && dates.first[0]) || {};
+
+        const integrity = await runQuery(`
+            SELECT
+                (SELECT COUNT(*) FROM dbo.Fact_Assay_Nikel
+                 WHERE BHID IS NULL OR LTRIM(RTRIM(BHID)) = '') +
+                (SELECT COUNT(*) FROM dbo.Fact_Assay_Bauksit
+                 WHERE BHID IS NULL OR LTRIM(RTRIM(BHID)) = '') AS Missing_BHID,
+                (SELECT COUNT(*) FROM dbo.Dim_Header_Nikel
+                 WHERE Flag_RKAB = 1 AND (Tahun IS NULL OR Tahun <> 2026)) +
+                (SELECT COUNT(*) FROM dbo.Dim_Header_Bauksit
+                 WHERE Flag_RKAB = 1 AND (Tahun IS NULL OR Tahun <> 2026)) AS Flag_Mismatch
+        `);
+        const integrityRow = (integrity.first && integrity.first[0]) || {};
+
         const health = {
             totalHoles: toNum(head.Total_Holes),
             missingCoordinates: toNum(head.Missing_Coord),
@@ -1033,18 +1246,33 @@ app.get('/api/data-health', async (req, res) => {
             missingProject: toNum(orphanRow.Missing_Project),
             missingCommodity: toNum(orphanRow.Missing_Commodity),
             totalQcRows: toNum(qcRow.Total_QC),
-            emptyQcRows: toNum(qcRow.Empty_QC)
+            emptyQcRows: toNum(qcRow.Empty_QC),
+            missingDates: toNum(dateRow.Missing_Date),
+            missingAssayBhid: toNum(integrityRow.Missing_BHID),
+            flagMismatch: toNum(integrityRow.Flag_Mismatch)
         };
-        health.isHealthy =
-            health.missingCoordinates === 0 &&
-            health.outOfBoundsCoordinates === 0 &&
-            health.missingProject === 0 &&
-            health.missingCommodity === 0;
+        health.emptyQcPct = health.totalQcRows > 0
+            ? Math.round((health.emptyQcRows / health.totalQcRows) * 10000) / 100
+            : 0;
+
+        const issues = [];
+        if (health.totalHoles === 0) issues.push('Tidak ada titik bor pada view peta.');
+        if (health.missingCoordinates > 0) issues.push(`${health.missingCoordinates} titik tanpa koordinat.`);
+        if (health.outOfBoundsCoordinates > 0) issues.push(`${health.outOfBoundsCoordinates} titik di luar batas wilayah.`);
+        if (health.missingProject > 0) issues.push(`${health.missingProject} titik tanpa proyek.`);
+        if (health.missingCommodity > 0) issues.push(`${health.missingCommodity} titik tanpa komoditas.`);
+        if (health.emptyQcPct > 20) issues.push(`${health.emptyQcRows} dari ${health.totalQcRows} titik belum punya data QC (${health.emptyQcPct}%).`);
+        if (health.missingDates > 0) issues.push(`${health.missingDates} titik RKAB tanpa tanggal bor.`);
+        if (health.missingAssayBhid > 0) issues.push(`${health.missingAssayBhid} baris assay tanpa BHID.`);
+        if (health.flagMismatch > 0) issues.push(`${health.flagMismatch} titik ditandai RKAB tetapi tahunnya bukan 2026.`);
+
+        health.issues = issues;
+        health.isHealthy = issues.length === 0;
 
         res.json({ success: true, health });
     } catch (err) {
         console.error('Error /api/data-health:', err);
-        res.status(500).json({ success: false, message: 'Gagal mengambil status kesehatan data.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal mengambil status kesehatan data.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -1062,13 +1290,13 @@ app.get('/api/iup-geojson', (req, res) => {
             data: geojsonData
         });
     } catch (err) {
-        res.status(500).json({ success: false, message: 'Gagal membaca GeoJSON batas IUP.', error: err.message });
+        res.status(500).json({ success: false, message: 'Gagal membaca GeoJSON batas IUP.', error: 'INTERNAL_ERROR' });
     }
 });
 
 // GET /api/embed-token (Power BI Embedded Configuration)
-app.get('/api/embed-token', (req, res) => {
-    const embedUrl = process.env.POWERBI_EMBED_URL || 'https://app.powerbi.com/view?r=eyJrIjoiMDFlMGEwNmEtYmNiZS00NjJkLTk2MTEtNzY0NzdmODAxNTg3IiwidCI6IjQ5NzA4NzgyLTAyN2QtNDExYy04Y2E3LWVkMjU5YjRlNzM4MSIsImMiOjEwfQ%3D%3D';
+app.get('/api/embed-token', authenticateToken, (req, res) => {
+    const embedUrl = process.env.POWERBI_EMBED_URL || '';
     res.json({
         success: true,
         embedUrl,

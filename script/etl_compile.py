@@ -4,7 +4,9 @@ import pandas as pd
 import pyodbc
 from pyproj import Transformer  # Tambahan library konversi GIS
 
-COMPILE_FOLDER = r"C:\magang\dashboard\raw"
+COMPILE_FOLDER = os.environ.get('RAW_FOLDER') or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "raw"))
+DB_SERVER = os.environ.get('DB_SERVER', r'localhost\SQLEXPRESS')
+DB_DATABASE = os.environ.get('DB_DATABASE', 'geomin')
 
 # Zona UTM lokasi tambang (Default: 51S untuk Halmahera/Maluku Utara).
 # Ganti ke 32750 jika lokasi tambang berada di UTM Zone 50S (Sulawesi Tengah/Tenggara).
@@ -124,11 +126,11 @@ def get_db_connection():
     ]
     for driver in driver_candidates:
         try:
-            conn_str = f'DRIVER={driver};SERVER=DESKTOP-JC2RL8F\\SQLEXPRESS;DATABASE=geomin;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;'
+            conn_str = f'DRIVER={driver};SERVER={DB_SERVER};DATABASE={DB_DATABASE};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;'
             return pyodbc.connect(conn_str)
         except Exception:
             try:
-                conn_str = f'DRIVER={driver};SERVER=DESKTOP-JC2RL8F\\SQLEXPRESS;DATABASE=geomin;Trusted_Connection=yes;'
+                conn_str = f'DRIVER={driver};SERVER={DB_SERVER};DATABASE={DB_DATABASE};Trusted_Connection=yes;'
                 return pyodbc.connect(conn_str)
             except Exception:
                 continue

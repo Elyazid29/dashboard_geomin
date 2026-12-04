@@ -1,0 +1,5 @@
+﻿# Python deps for ETL scripts
+pandas>=2.0
+pyodbc>=5.0
+pyproj>=3.6
+openpyxl>=3.1

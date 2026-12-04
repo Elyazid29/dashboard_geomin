@@ -13,7 +13,7 @@ export interface MapHole {
   Longitude: number;
   Collar?: number;
   Total_Depth: number;
-  Kadar_Utama: number;
+  Kadar_Utama: number | null;
   Ore_Zone: string;
   Elevation?: number;
   Dens?: number | null;
@@ -466,7 +466,9 @@ export default function MapViewer({
                         <div className="flex flex-col">
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Kadar Utama</span>
                           <span className="font-mono font-bold text-emerald-700">
-                            {Number(hole.Kadar_Utama || 0).toFixed(2)}%
+                            {hole.Kadar_Utama === null || hole.Kadar_Utama === undefined
+                              ? '—'
+                              : Number(hole.Kadar_Utama).toFixed(2)}%
                             <span className="text-slate-400"> ({isNickel ? 'Ni' : 'Al2O3'})</span>
                           </span>
                         </div>

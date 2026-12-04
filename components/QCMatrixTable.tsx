@@ -29,8 +29,24 @@ export interface QCRecord {
   R_SiO2_Count: number;
   Status_QC: string;
   Ore_Zone?: string;
-  Kadar_Utama?: number;
+  Kadar_Utama?: number | null;
 }
+
+// Status QC memakai parameter yang relevan per komoditas.
+// Nikel tidak punya Al2O3/R_SiO2; Bauksit tidak punya Ni/MgO/Co.
+const NICKEL_ASSAY_FIELDS = ['Ni_Count', 'SiO2_Count', 'MgO_Count', 'Co_Count'] as const;
+const BAUXITE_ASSAY_FIELDS = ['Fe_Count', 'SiO2_Count', 'Al2O3_Count', 'R_SiO2_Count'] as const;
+
+const getAssayFields = (row: QCRecord) =>
+    row.Komoditas === 'Bauksit' ? BAUXITE_ASSAY_FIELDS : NICKEL_ASSAY_FIELDS;
+
+const deriveStatusQC = (row: QCRecord): string => {
+    const filled = getAssayFields(row).filter((f) => (Number(row[f]) || 0) > 0).length;
+    const total = getAssayFields(row).length;
+    if (filled === 0) return 'Belum Ada Assay';
+    if (filled === total) return 'Lengkap';
+    return 'Sebagian';
+};
 
 const GEOLOGY_ZONE_BADGES: Record<string, { bg: string; text: string; border: string }> = {
   'Saprolite (High Grade)': { bg: 'bg-orange-50', text: 'text-orange-700', border: 'border-orange-200' },
@@ -117,24 +133,18 @@ export default function QCMatrixTable({
         String(row.BHID || '').toLowerCase().includes(search.toLowerCase()) ||
         String(row.PROJECT || '').toLowerCase().includes(search.toLowerCase());
       const matchCommodity = commodityFilter === 'ALL' || row.Komoditas === commodityFilter;
-      // Gunakan derived status (berdasarkan actual count) bukan Status_QC dari DB
-      const derivedForFilter = (() => {
-        const fields = ['Ni_Count','Fe_Count','SiO2_Count','MgO_Count','Co_Count','Al2O3_Count','R_SiO2_Count'] as const;
-        const vals = fields.map((f) => Number(row[f]) || 0);
-        const filled = vals.filter((v) => v > 0).length;
-        if (filled === 0) return 'Belum Ada Assay';
-        if (filled === vals.length) return 'Lengkap';
-        return 'Sebagian';
-      })();
-      const matchStatus = statusFilter === 'ALL' || derivedForFilter === statusFilter;
+      // Gunakan status turunan sesuai parameter komoditas, bukan Status_QC dari DB.
+      const matchStatus = statusFilter === 'ALL' || deriveStatusQC(row) === statusFilter;
 
-      // Grade Min-Max Cutoff
-      const grade = Number(row.Kadar_Utama || 0);
+      // Grade Min-Max Cutoff. Kadar NULL (belum ada assay) tidak lolos cutoff angka.
+      const grade = row.Kadar_Utama === null || row.Kadar_Utama === undefined
+        ? null
+        : Number(row.Kadar_Utama);
       const min = minGrade !== '' ? parseFloat(minGrade) : null;
       const max = maxGrade !== '' ? parseFloat(maxGrade) : null;
 
-      const matchMin = min === null || isNaN(min) || grade >= min;
-      const matchMax = max === null || isNaN(max) || grade <= max;
+      const matchMin = min === null || isNaN(min) || (grade !== null && grade >= min);
+      const matchMax = max === null || isNaN(max) || (grade !== null && grade <= max);
 
       // Geology Mineral Zone
       const matchZone = oreZone === 'ALL' || row.Ore_Zone === oreZone;
@@ -173,7 +183,7 @@ export default function QCMatrixTable({
       r.PROJECT,
       r.Komoditas,
       r.Ore_Zone || '-',
-      r.Kadar_Utama || 0,
+      r.Kadar_Utama ?? '',
       r.Total_Depth,
       r.Total_Sample,
       r.Ni_Count,
@@ -196,7 +206,14 @@ export default function QCMatrixTable({
     document.body.removeChild(link);
   };
 
-  const renderBadge = (count: number) => {
+  const renderBadge = (count: number, relevant = true) => {
+    if (!relevant) {
+      return (
+        <span className="inline-flex min-w-[28px] items-center justify-center rounded-md bg-slate-50 px-1.5 py-0.5 text-xs font-bold text-slate-300 border border-slate-200">
+          –
+        </span>
+      );
+    }
     if (count > 0) {
       return (
         <span className="inline-flex min-w-[28px] items-center justify-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-xs font-bold text-emerald-700 border border-emerald-300 shadow-xs">
@@ -211,28 +228,8 @@ export default function QCMatrixTable({
     );
   };
 
-  // Kolom parameter kadar yang menentukan kelengkapan data
-  const ASSAY_FIELDS = [
-    'Ni_Count',
-    'Fe_Count',
-    'SiO2_Count',
-    'MgO_Count',
-    'Co_Count',
-    'Al2O3_Count',
-    'R_SiO2_Count'
-  ] as const;
-
-  // Koreksi logika status QA/QC:
-  // - Lengkap (Hijau)  : seluruh parameter kadar terisi (> 0)
-  // - Sebagian (Kuning): hanya sebagian parameter terisi
-  // - Belum Ada Assay (Merah): seluruh parameter bernilai 0 / NULL
-  const deriveStatusQC = (row: QCRecord): string => {
-    const values = ASSAY_FIELDS.map((f) => Number(row[f]) || 0);
-    const filledCount = values.filter((v) => v > 0).length;
-    if (filledCount === 0) return 'Belum Ada Assay';
-    if (filledCount === values.length) return 'Lengkap';
-    return 'Sebagian';
-  };
+  const isRelevantField = (row: QCRecord, field: string) =>
+    (getAssayFields(row) as readonly string[]).includes(field);
 
   const renderZoneBadge = (zone?: string) => {
     if (!zone) return <span className="text-slate-400">-</span>;
@@ -267,10 +264,14 @@ export default function QCMatrixTable({
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Sumber View SQL Server: <code className="font-mono text-emerald-700">dbo.vw_QC_Kelengkapan_Data</code>.
-            Status <strong className="text-emerald-700">Lengkap (Hijau)</strong>: seluruh parameter kadar terisi (&gt; 0),{' '}
-            <strong className="text-amber-700">Sebagian (Kuning)</strong>: hanya sebagian parameter terisi,{' '}
-            <strong className="text-rose-700">Belum Ada Assay (Merah)</strong>: seluruh parameter 0 / NULL.
+            Sumber View SQL Server: <code className="font-mono text-emerald-700">dbo.vw_QC_Kelengkapan_Data</code>.{' '}
+            Status dihitung dari parameter yang relevan per komoditas:{' '}
+            <strong className="text-sky-700">Nikel</strong> = Ni, SiO2, MgO, Co;{' '}
+            <strong className="text-orange-700">Bauksit</strong> = Fe/Fe2O3, SiO2, Al2O3, R_SiO2.{' '}
+            <strong className="text-emerald-700">Lengkap (Hijau)</strong>: seluruh parameter relevan terisi (&gt; 0),{' '}
+            <strong className="text-amber-700">Sebagian (Kuning)</strong>: sebagian terisi,{' '}
+            <strong className="text-rose-700">Belum Ada Assay (Merah)</strong>: semua parameter relevan 0 / NULL.{' '}
+            Tanda <span className="font-bold text-slate-400">–</span> pada kolom lain = parameter tidak dipakai komoditas itu.
           </p>
         </div>
 
@@ -509,21 +510,21 @@ export default function QCMatrixTable({
                     </td>
                     <td className="p-3">{renderZoneBadge(row.Ore_Zone)}</td>
                     <td className="p-3 text-right font-mono font-bold text-emerald-700">
-                      {row.Kadar_Utama !== undefined ? Number(row.Kadar_Utama).toFixed(2) + '%' : '-'}
+                      {row.Kadar_Utama !== undefined && row.Kadar_Utama !== null ? Number(row.Kadar_Utama).toFixed(2) + '%' : '-'}
                     </td>
                     <td className="p-3 text-right font-mono">{Number(row.Total_Depth).toFixed(2)} m</td>
                     <td className="p-3 text-center font-mono font-bold">{row.Total_Sample}</td>
 
                     {/* Assay Element Columns with Conditional Formatting */}
-                    <td className="p-3 text-center">{renderBadge(row.Ni_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.Fe_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.SiO2_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.MgO_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.Co_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.Al2O3_Count)}</td>
-                    <td className="p-3 text-center">{renderBadge(row.R_SiO2_Count)}</td>
+                    <td className="p-3 text-center">{renderBadge(row.Ni_Count, isRelevantField(row, 'Ni_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.Fe_Count, isRelevantField(row, 'Fe_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.SiO2_Count, isRelevantField(row, 'SiO2_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.MgO_Count, isRelevantField(row, 'MgO_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.Co_Count, isRelevantField(row, 'Co_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.Al2O3_Count, isRelevantField(row, 'Al2O3_Count'))}</td>
+                    <td className="p-3 text-center">{renderBadge(row.R_SiO2_Count, isRelevantField(row, 'R_SiO2_Count'))}</td>
 
-                    {/* Overall Status Badge (derived dari logic: semua > 0 = Lengkap, ada 0 = Sebagian, semua 0 = Belum Ada Assay) */}
+                    {/* Status dihitung hanya dari parameter relevan komoditas (lihat deriveStatusQC). */}
                     <td className="p-3 text-center">
                       {(() => {
                         const derivedStatus = deriveStatusQC(row);

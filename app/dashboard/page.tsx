@@ -33,7 +33,8 @@ import {
   Building2,
   SlidersHorizontal,
   MountainSnow,
-  RotateCcw
+  RotateCcw,
+  CalendarDays
 } from 'lucide-react';
 
 interface ProjectInfo {
@@ -50,6 +51,25 @@ interface ProjectInfo {
 const fmt = (n: number, d = 0) =>
   new Intl.NumberFormat('id-ID', { minimumFractionDigits: d, maximumFractionDigits: d }).format(n);
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Retry hanya untuk network error (backend belum siap saat page mount).
+// HTTP 4xx/5xx langsung dilempar agar error aslinya tidak ditutupi.
+async function apiGet(path: string, config?: any) {
+  let lastError: any;
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    try {
+      return await axios.get(`${API_BASE}${path}`, config);
+    } catch (err: any) {
+      lastError = err;
+      if (err?.response || attempt === 3) break;
+      await sleep(1000 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
 export default function DashboardPage() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
@@ -61,15 +81,17 @@ export default function DashboardPage() {
   const [selectedProject, setSelectedProject] = useState<string>('ALL');
   const [projectList, setProjectList] = useState<ProjectInfo[]>([]);
 
-  // Filter 2: Commodity Quick Filter ('ALL' | 'NIKEL' | 'BAUKSIT')
-  const [commodity, setCommodity] = useState<'ALL' | 'NIKEL' | 'BAUKSIT'>('ALL');
-
-  // Filter 3 (REVISI 1): Cut-off Grade Min-Max
+  // Filter 2 (REVISI 1): Cut-off Grade Min-Max
   const [minGrade, setMinGrade] = useState<string>('');
   const [maxGrade, setMaxGrade] = useState<string>('');
 
-  // Filter 4 (REVISI 2): Geology Mineral/Lithology Zone
+  // Filter 3: Geology Mineral/Lithology Zone
   const [oreZone, setOreZone] = useState<string>('ALL');
+
+  // Filter 4: Periode tanggal pemboran
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [dateRange, setDateRange] = useState<{ minDate: string | null; maxDate: string | null; totalWithDate: number } | null>(null);
 
   // Map Coloring Mode ('commodity' vs 'geology')
   const [mapColorMode, setMapColorMode] = useState<'commodity' | 'geology'>('commodity');
@@ -85,8 +107,7 @@ export default function DashboardPage() {
   // Fetch Projects List Once
   const fetchProjects = async () => {
     try {
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-      const res = await axios.get(`${baseUrl}/api/projects`);
+      const res = await apiGet('/api/projects');
       if (res.data.success && res.data.projects) {
         setProjectList(res.data.projects);
       }
@@ -95,25 +116,34 @@ export default function DashboardPage() {
     }
   };
 
+  // Fetch rentang tanggal yang tersedia
+  const fetchDateRange = async () => {
+    try {
+      const res = await apiGet('/api/date-range');
+      if (res.data.success) setDateRange(res.data);
+    } catch (e) {
+      console.warn('Gagal memuat rentang tanggal:', e);
+    }
+  };
+
   // Fetch Dashboard Data synchronized across SQL Server geomin & views
   const fetchData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
       const params: any = {
         project: selectedProject
       };
       if (minGrade !== '') params.minGrade = minGrade;
       if (maxGrade !== '') params.maxGrade = maxGrade;
       if (oreZone !== 'ALL') params.oreZone = oreZone;
+      if (dateFrom) params.from = dateFrom;
+      if (dateTo) params.to = dateTo;
 
       const [resResume, resQc, resMap] = await Promise.all([
-        axios.get(`${baseUrl}/api/resume-dashboard`, {
-          params: { project: selectedProject }
-        }),
-        axios.get(`${baseUrl}/api/qc-matrix`, { params }),
-        axios.get(`${baseUrl}/api/map-data`, { params })
+        apiGet('/api/resume-dashboard', { params }),
+        apiGet('/api/qc-matrix', { params }),
+        apiGet('/api/map-data', { params })
       ]);
 
       if (resResume.data.success) {
@@ -130,39 +160,27 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedProject, minGrade, maxGrade, oreZone]);
+  }, [selectedProject, minGrade, maxGrade, oreZone, dateFrom, dateTo]);
 
   useEffect(() => {
     fetchProjects();
+    fetchDateRange();
   }, []);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
 
-  // Filtered holes for the map (handles commodity filter in tandem with project, grade, and geology zone)
-  const filteredHoles = mapData.filter((hole) => {
-    if (commodity === 'ALL') return true;
-    return hole.Komoditas?.toUpperCase() === commodity;
-  });
-
   // Current active project details
   const activeProj = projectList.find((p) => p.code === selectedProject);
 
-  const resetAllFilters = () => {
-    setSelectedProject('ALL');
-    setCommodity('ALL');
-    setMinGrade('');
-    setMaxGrade('');
-    setOreZone('ALL');
-  };
-
   const isFiltered =
     selectedProject !== 'ALL' ||
-    commodity !== 'ALL' ||
     minGrade !== '' ||
     maxGrade !== '' ||
-    oreZone !== 'ALL';
+    oreZone !== 'ALL' ||
+    dateFrom !== '' ||
+    dateTo !== '';
 
   return (
     <main className="min-h-screen w-full bg-slate-100 p-3 lg:p-5 text-slate-800 antialiased">
@@ -183,7 +201,7 @@ export default function DashboardPage() {
                 </span>
                 {isFiltered && (
                   <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 border border-amber-200">
-                    Filter Aktif ({filteredHoles.length} Titik)
+                    Filter Aktif ({mapData.length} Titik)
                   </span>
                 )}
               </div>
@@ -263,10 +281,7 @@ export default function DashboardPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Option: Semua Proyek */}
                   <button
-                    onClick={() => {
-                      setSelectedProject('ALL');
-                      setCommodity('ALL');
-                    }}
+                    onClick={() => setSelectedProject('ALL')}
                     className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition shadow-xs ${
                       selectedProject === 'ALL'
                         ? 'bg-emerald-600 text-white shadow-emerald-600/20'
@@ -292,10 +307,7 @@ export default function DashboardPage() {
                     return (
                       <button
                         key={p.code}
-                        onClick={() => {
-                          setSelectedProject(p.code);
-                          setCommodity('ALL');
-                        }}
+                        onClick={() => setSelectedProject(p.code)}
                         className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition shadow-xs ${
                           isSelected
                             ? isNickel
@@ -323,6 +335,58 @@ export default function DashboardPage() {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Period / Date Range Filter */}
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                <div className="flex items-center gap-2">
+                  <CalendarDays size={16} className="text-emerald-600" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Periode Pemboran:
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={dateFrom}
+                    min={dateRange?.minDate ?? undefined}
+                    max={dateRange?.maxDate ?? undefined}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDateFrom(v);
+                      if (v && dateTo && v > dateTo) setDateTo('');
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-emerald-500 focus:bg-white"
+                    aria-label="Tanggal mulai periode"
+                  />
+                  <span className="text-xs text-slate-400">s.d.</span>
+                  <input
+                    type="date"
+                    value={dateTo}
+                    min={dateFrom || dateRange?.minDate || undefined}
+                    max={dateRange?.maxDate ?? undefined}
+                    onChange={(e) => setDateTo(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-emerald-500 focus:bg-white"
+                    aria-label="Tanggal akhir periode"
+                  />
+                  {(dateFrom || dateTo) && (
+                    <button
+                      onClick={() => {
+                        setDateFrom('');
+                        setDateTo('');
+                      }}
+                      className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-rose-600"
+                    >
+                      <RotateCcw size={12} />
+                      Hapus Periode
+                    </button>
+                  )}
+                </div>
+                {dateRange?.minDate && dateRange?.maxDate && (
+                  <span className="text-[11px] text-slate-500">
+                    Tersedia {dateRange.minDate} s.d. {dateRange.maxDate} • {fmt(dateRange.totalWithDate)} titik
+                  </span>
+                )}
               </div>
 
               {/* Active Project Summary Strip */}
@@ -368,7 +432,7 @@ export default function DashboardPage() {
               {/* Right Column (lg:col-span-8): Map Viewer with Power BI Exact Tooltip & Geology Coloring */}
               <div className="lg:col-span-8 flex flex-col">
                 <MapViewer
-                  holes={filteredHoles}
+                  holes={mapData}
                   loading={loading}
                   selectedProject={selectedProject}
                   colorMode={mapColorMode}

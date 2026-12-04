@@ -5,8 +5,7 @@ import { ExternalLink, Maximize2, Minimize2, RefreshCw, Settings, ShieldCheck, A
 
 export default function PowerBIEmbed({ defaultUrl }: { defaultUrl?: string }) {
   const [embedUrl, setEmbedUrl] = useState<string>(
-    defaultUrl ||
-      'https://app.powerbi.com/view?r=eyJrIjoiMDFlMGEwNmEtYmNiZS00NjJkLTk2MTEtNzY0NzdmODAxNTg3IiwidCI6IjQ5NzA4NzgyLTAyN2QtNDExYy04Y2E3LWVkMjU5YjRlNzM4MSIsImMiOjEwfQ%3D%3D'
+    defaultUrl || process.env.NEXT_PUBLIC_POWERBI_EMBED_URL || ''
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
@@ -17,8 +16,10 @@ export default function PowerBIEmbed({ defaultUrl }: { defaultUrl?: string }) {
     // Fetch embed configuration from backend if available
     const fetchConfig = async () => {
       try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('geomin_token') : null;
         const res = await axios.get(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/embed-token`
+          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/embed-token`,
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
         );
         if (res.data?.embedUrl) {
           setEmbedUrl(res.data.embedUrl);
@@ -129,15 +130,25 @@ export default function PowerBIEmbed({ defaultUrl }: { defaultUrl?: string }) {
       )}
 
       {/* iFrame Container */}
-      <div className="relative flex-1 bg-slate-100 overflow-hidden">
-        <iframe
-          key={iframeKey}
-          title="Geomin Power BI Embedded Report"
-          src={embedUrl}
-          className="h-full w-full border-0"
-          allowFullScreen={true}
-          loading="lazy"
-        />
+      <div className="relative flex flex-1 items-center justify-center bg-slate-100 overflow-hidden p-6">
+        {embedUrl ? (
+          <iframe
+            key={iframeKey}
+            title="Geomin Power BI Embedded Report"
+            src={embedUrl}
+            className="h-full w-full border-0"
+            allowFullScreen={true}
+            loading="lazy"
+          />
+        ) : (
+          <div className="max-w-md text-center text-sm text-slate-600">
+            <p className="font-semibold text-slate-800">Power BI belum dikonfigurasi.</p>
+            <p className="mt-2">
+              Isi <code className="rounded bg-slate-200 px-1 py-0.5">NEXT_PUBLIC_POWERBI_EMBED_URL</code> di
+              frontend atau <code className="rounded bg-slate-200 px-1 py-0.5">POWERBI_EMBED_URL</code> di backend.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

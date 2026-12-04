@@ -1,5 +1,6 @@
 'use client';
 import React from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from './AuthContext';
 import {
@@ -44,13 +45,32 @@ export default function Navbar() {
     }
   };
 
+  const handleNavClick = (href: string, e: React.MouseEvent<HTMLAnchorElement>) => {
+    const isActive =
+      href === '/dashboard' ? pathname === '/dashboard' || pathname === '/' : pathname === href;
+
+    if (isActive) {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    // Fallback: kalau client router tidak berpindah dalam 1,2 detik, paksa navigasi penuh.
+    const startPath = window.location.pathname;
+    window.setTimeout(() => {
+      if (window.location.pathname === startPath) {
+        window.location.assign(href);
+      }
+    }, 1200);
+  };
+
   return (
     <header className="sticky top-0 z-40 flex shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-5 py-2.5 shadow-sm backdrop-blur">
       {/* Brand & Title */}
       <div className="flex items-center gap-3">
         <button
           onClick={() => router.push('/dashboard')}
-          className="flex items-center gap-2.5 text-left focus:outline-none"
+          className="flex cursor-pointer items-center gap-2.5 text-left focus:outline-none"
         >
           <div className="flex size-9 items-center justify-center rounded-xl bg-gradient-to-tr from-emerald-700 to-teal-500 text-white shadow-md shadow-emerald-500/20">
             <Layers size={20} />
@@ -67,30 +87,34 @@ export default function Navbar() {
 
       {/* Main Navigation Links */}
       <nav className="flex items-center gap-1.5">
-        <button
-          onClick={() => router.push('/dashboard')}
-          className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+        <Link
+          href="/dashboard"
+          onClick={(e) => handleNavClick('/dashboard', e)}
+          aria-current={pathname === '/dashboard' || pathname === '/' ? 'page' : undefined}
+          className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold no-underline transition active:scale-95 ${
             pathname === '/dashboard' || pathname === '/'
-              ? 'bg-emerald-600 text-white shadow-sm'
+              ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
               : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
           }`}
         >
           <LayoutDashboard size={15} />
           <span>Dashboard &amp; Power BI</span>
-        </button>
+        </Link>
 
         {isUser && (
-          <button
-            onClick={() => router.push('/input-data')}
-            className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+          <Link
+            href="/input-data"
+            onClick={(e) => handleNavClick('/input-data', e)}
+            aria-current={pathname === '/input-data' ? 'page' : undefined}
+            className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold no-underline transition active:scale-95 ${
               pathname === '/input-data'
-                ? 'bg-emerald-600 text-white shadow-sm'
+                ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
             <FileSpreadsheet size={15} />
             <span>Input Data &amp; Sync ETL</span>
-          </button>
+          </Link>
         )}
       </nav>
 

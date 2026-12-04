@@ -1,4 +1,5 @@
 import os
+import sys
 import glob
 import pandas as pd
 import numpy as np
@@ -9,9 +10,9 @@ from pyproj import Transformer
 # KONFIGURASI DATABASE & TRANSFORMER SPASIAL
 # ==============================================================================
 DB_CONFIG = {
-    'server': r'DESKTOP-JC2RL8F\SQLEXPRESS',
-    'database': 'geomin',
-    'driver': '{ODBC Driver 17 for SQL Server}'
+    'server': os.environ.get('DB_SERVER', r'localhost\SQLEXPRESS'),
+    'database': os.environ.get('DB_DATABASE', 'geomin'),
+    'driver': os.environ.get('DB_DRIVER', '{ODBC Driver 17 for SQL Server}')
 }
 
 transformer_51s = Transformer.from_crs("EPSG:32751", "EPSG:4326", always_xy=True) # Nikel Pomalaa & Konut (Sultra Zone 51S)
@@ -143,6 +144,12 @@ def process_nikel(df_all, cursor, conn):
 
     if qc_type_col:
         print("   🧪 Terdeteksi File QA/QC Nikel. Mengimpor ke Tmp_QAQC_Nikel...")
+        qc_sample_col = col_map.get('SAMPLE_ID') or col_map.get('SAMP_ID_FIN')
+        if qc_sample_col:
+            before = len(df_all)
+            df_all = df_all.drop_duplicates(subset=[qc_sample_col, qc_type_col], keep='last')
+            if before != len(df_all):
+                print(f"   🧹 QAQC dedup SAMPLE_ID+QC_TYPE: {before - len(df_all)} baris dibuang")
         cursor.execute("TRUNCATE TABLE dbo.Tmp_QAQC_Nikel;")
         
         sql_schema = get_table_schema(cursor, 'Tmp_QAQC_Nikel')
@@ -195,6 +202,12 @@ def process_nikel(df_all, cursor, conn):
         dens_tot_col = next((col_map[k] for k in ['TOTAL_DENSITY_MEAS', 'TOTAL_DENSITY_ARCH'] if k in col_map), None)
         from_col = next((col_map[k] for k in ['FROM', 'FROM_M'] if k in col_map), None)
         to_col = next((col_map[k] for k in ['TO', 'TO_M'] if k in col_map), None)
+        sample_col = next((col_map[k] for k in ['SAMPLE_ID', 'SAMP_ID_FIN', 'SAMPLEID'] if k in col_map), None)
+        if bhid_col and sample_col:
+            before = len(df_all)
+            df_all = df_all.drop_duplicates(subset=[bhid_col, sample_col], keep='last')
+            if before != len(df_all):
+                print(f"   🧹 Compile dedup BHID+SAMPLE_ID: {before - len(df_all)} baris dibuang")
 
         # Siapkan kolom kalkulasi spasial dan density
         df_all['Latitude'] = 0.0
@@ -320,6 +333,48 @@ def process_bauksit(df_all, cursor, conn):
     df_all.columns = [str(c).strip().replace('\ufeff', '').replace('-', '_') for c in df_all.columns]
     col_map = {str(c).upper(): c for c in df_all.columns}
 
+    # Samakan nama kolom sumber Bauksit dengan skema Tmp_Compile_Bauksit.
+    # Tanpa alias ini, BHID/SAMPLE_ID/koordinat/kadar masuk sebagai NULL.
+    def _pick(*names):
+        return next((col_map[n] for n in names if n in col_map), None)
+
+    alias_map = {
+        'BHID': _pick('HOLEID_FIN', 'HOLEID', 'BHID', 'SITE_ID'),
+        'SAMPLE_ID': _pick('SAMP_ID_FIN', 'SAMPLE_ID'),
+        'X_UTM': _pick('XCOLLAR', 'X_UTM', 'X_GPS'),
+        'Y_UTM': _pick('YCOLLAR', 'Y_UTM', 'Y_GPS'),
+        'Z_ELEV': _pick('ZCOLLAR', 'Z_ELEV', 'Z_GPS'),
+        'Total_Depth': _pick('END_DEPTH', 'TOTAL_DEPTH', 'DEPTH'),
+        'From_m': _pick('FROM_M', 'FROM'),
+        'To_m': _pick('TO_M', 'TO'),
+        'Thickness': _pick('THICK_M', 'THICKNESS'),
+        'R_SiO2': _pick('RSIO2', 'R_SIO2'),
+        'SiO2': _pick('TSIO2', 'SIO2'),
+        'Al2O3': _pick('AL2O3'),
+        'Fe2O3': _pick('FE2O3'),
+        'TiO2': _pick('TIO2'),
+    }
+    for target, source in alias_map.items():
+        if source and target not in df_all.columns:
+            df_all[target] = df_all[source]
+
+    # Isi koordinat desimal langsung di staging agar Fact_Assay_Bauksit tidak kosong.
+    df_all['Latitude'] = None
+    df_all['Longitude'] = None
+    for idx, row in df_all.iterrows():
+        try:
+            x_c = float(row['X_UTM']) if pd.notna(row.get('X_UTM')) else 0.0
+            y_c = float(row['Y_UTM']) if pd.notna(row.get('Y_UTM')) else 0.0
+            if x_c > 0 and y_c > 0:
+                lon_bx, lat_bx = transformer_49n.transform(x_c - 800.0, y_c + 7800.0)
+                df_all.at[idx, 'Latitude'] = float(lat_bx)
+                df_all.at[idx, 'Longitude'] = float(lon_bx)
+        except Exception:
+            continue
+
+    # alias/Lat-Long ditambahkan setelah col_map pertama, jadi perbarui dulu
+    col_map = {str(c).upper(): c for c in df_all.columns}
+
     cursor.execute("TRUNCATE TABLE dbo.Tmp_Compile_Bauksit;")
     sql_schema = get_table_schema(cursor, 'Tmp_Compile_Bauksit')
     common_cols = [c for c in sql_schema.keys() if str(c).upper() in col_map]
@@ -415,7 +470,7 @@ def read_file_to_df(file_path):
     return None
 
 
-def run_master_pipeline():
+def run_master_pipeline(only=None):
     print("🚀 MEMULAI MASTER MULTI-COMMODITY ETL ROUTER (FULL SCHEMA MATCH)...")
     
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -424,6 +479,10 @@ def run_master_pipeline():
     supported_files = glob.glob(os.path.join(raw_folder, "*.csv")) + \
                       glob.glob(os.path.join(raw_folder, "*.xlsx")) + \
                       glob.glob(os.path.join(raw_folder, "*.xls"))
+
+    if only:
+        supported_files = [f for f in supported_files if only.lower() in os.path.basename(f).lower()]
+        print(f"   Filter file: '{only}' -> {len(supported_files)} file")
     
     if not supported_files:
         print(f"⚠️ Tidak ditemukan file CSV/Excel di folder '{raw_folder}'.")
@@ -461,4 +520,4 @@ def run_master_pipeline():
 
 
 if __name__ == '__main__':
-    run_master_pipeline()
+    run_master_pipeline(sys.argv[1] if len(sys.argv) > 1 else None)

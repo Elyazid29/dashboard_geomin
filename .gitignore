@@ -1,37 +1,38 @@
-# dependencies (all project packages)
+# Dependencies
 **/node_modules/
 **/.pnp
 .pnp.*
 .yarn/
 
-# Next.js/build output
+# Build/cache output
 **/.next/
 **/out/
 **/build/
 **/coverage/
+*.tsbuildinfo
+next-env.d.ts
 
-# secrets and local configuration
+# Secrets and local config
 **/.env
 **/.env.*
 !**/.env.example
 *.pem
 
-# Python/cache/local files
+# Python cache/virtualenv
 **/__pycache__/
 *.py[cod]
-.venv/
-venv/
+**/.venv/
+**/venv/
 
-# misc
-.DS_Store
+# Data and backups (share separately, not in Git)
+raw/
+backup/
+data/raw/
+*.rar
+
+# Logs/misc
 *.log
 npm-debug.log*
-yarn-debug.log*
-*.tsbuildinfo
-next-env.d.ts
-
+.DS_Store
 prompt.md
 **/prompt.md
-
-data/raw/*.csv
-data/raw/*.xlsx

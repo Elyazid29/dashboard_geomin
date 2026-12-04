@@ -1,5 +1,5 @@
 'use client';
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect } from 'react';
 import axios from 'axios';
 import { useRouter } from 'next/navigation';
 
@@ -22,14 +22,18 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// useLayoutEffect hanya di client; mencegah kedipan Navbar tanpa tombol Input Data.
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const router = useRouter();
 
-  useEffect(() => {
-    // Restore session from localStorage
+  useIsomorphicLayoutEffect(() => {
+    // Restore session dari localStorage sebelum browser paint,
+    // supaya Navbar tidak sempat render tanpa tombol Input Data.
     try {
       const savedToken = localStorage.getItem('geomin_token');
       const savedUser = localStorage.getItem('geomin_user');

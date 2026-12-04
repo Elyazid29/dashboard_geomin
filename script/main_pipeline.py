@@ -1,3 +1,4 @@
+import os
 import sys
 import datetime
 import pandas as pd
@@ -10,12 +11,13 @@ except Exception:
     pass
 
 # 1. Path folder skrip
-SCRIPT_DIR = r"C:\magang\dashboard\script"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.append(SCRIPT_DIR)
 
 import etl_compile
 import etl_qaqc
+import migrate_dates
 
 def fix_coordinates_by_project(df):
     """
@@ -86,6 +88,13 @@ def main():
     except Exception as e:
         print(f">> PIPELINE QAQC NIKEL GAGAL: {e}\n")
         return
+
+    # Pipeline 3: jaga kolom tanggal & view tetap sinkron setelah ETL
+    try:
+        migrate_dates.main()
+        print(">> MIGRASI TANGGAL: SUKSES\n")
+    except Exception as e:
+        print(f">> MIGRASI TANGGAL GAGAL: {e}\n")
 
     print(f"==================================================")
     print(f"  SELURUH PIPELINE SELESAI DENGAN SUKSES [{datetime.datetime.now()}]")
