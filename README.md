@@ -19,6 +19,10 @@ Dashboard GIS multi-komoditas untuk data drillhole Nikel dan Bauksit.
 ├── backend/             # API Express + koneksi SQL Server
 ├── script/              # Pipeline ETL Python
 ├── iup/                 # GeoJSON/batas IUP untuk layer peta
+├── setup.ps1            # Setup otomatis: restore DB, env, dependency, build
+├── start.ps1            # Jalankan backend + frontend
+├── stop.ps1             # Hentikan backend + frontend
+├── PRASYARAT.md         # Link install Node/Python/SQL Server/ODBC
 ├── backend/.env.example
 └── frontend/.env.example
 ```
@@ -46,6 +50,42 @@ Database memakai **Windows Authentication**, jadi tidak perlu membuat login SQL.
 git clone https://github.com/Elyazid29/dashboard_geomin.git
 cd dashboard_geomin
 ```
+
+## Cara Cepat di Windows
+
+Jika memakai paket siap pakai yang sudah berisi `backup/geomin_20261204.bak`:
+
+1. Install prasyarat dari `PRASYARAT.md`.
+2. Buka PowerShell di folder aplikasi.
+3. Jalankan:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\setup.ps1
+```
+
+4. Setelah selesai:
+
+```powershell
+.\start.ps1
+```
+
+5. Untuk mematikan web:
+
+```powershell
+.\stop.ps1
+```
+
+`setup.ps1` melakukan:
+
+- Restore database `geomin`.
+- Membuat `backend/.env` dan `frontend/.env.local`.
+- Membuat `JWT_SECRET` acak.
+- `npm install` backend dan frontend.
+- Build frontend.
+- Membuat Python virtualenv dan install requirement ETL.
+
+Jika database atau dependency sudah ada, setup tidak menimpa konfigurasi lama.
 
 ## Langkah 2 — Restore Database
 
