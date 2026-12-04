@@ -2,6 +2,7 @@ require('dotenv').config();
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
@@ -14,6 +15,10 @@ const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'change_me_in_production';
 const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://localhost:3000';
 const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 15000);
+const POWERBI_ENABLED = String(process.env.POWERBI_ENABLED || '').toLowerCase() === 'true'
+    && Boolean(process.env.POWERBI_EMBED_URL);
+const LOGS_DIR = path.resolve(__dirname, '..', 'logs');
+const BACKUP_DIR = path.resolve(__dirname, '..', 'backup');
 
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -104,10 +109,28 @@ function clearDashboardCache() {
     dashboardCache.clear();
 }
 
+function requestToken(req) {
+    const authHeader = req.headers['authorization'];
+    return authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+}
+
 app.use((req, res, next) => {
     if (req.method !== 'GET' || !CACHED_GET_PATHS.has(req.path)) return next();
 
-    const key = req.originalUrl;
+    const token = requestToken(req);
+    // Cache hanya boleh dipakai token yang masih valid. Token berbeda
+    // menghasilkan cache berbeda supaya hak akses proyek tidak bocor.
+    if (token) {
+        try {
+            jwt.verify(token, JWT_SECRET);
+        } catch {
+            return next();
+        }
+    }
+    const tokenKey = token
+        ? crypto.createHash('sha1').update(token).digest('hex')
+        : 'anonymous';
+    const key = `${req.originalUrl}|${tokenKey}`;
     const hit = dashboardCache.get(key);
     if (hit && Date.now() - hit.at < DASHBOARD_CACHE_TTL_MS) {
         res.set('X-Dashboard-Cache', 'HIT');
@@ -238,8 +261,7 @@ async function connectWithRetry() {
 connectWithRetry();
 
 // ==============================================================================
-// AUTO-MIGRASI MODEL ROLE (2 role: Admin & User)
-// Hapus akun lama yang tidak dipakai dan pastikan akun demo ada.
+// AUTO-MIGRASI KEAMANAN: role, hash password, hak akses proyek, audit log.
 // ==============================================================================
 async function ensureRoleModel() {
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -249,19 +271,49 @@ async function ensureRoleModel() {
     if (!activeConnection) return;
     try {
         await runQuery(`DELETE FROM dbo.Users WHERE Username IN ('geologist', 'management')`);
+
+        // Kolom tambahan, idempoten.
+        await runQuery(`IF COL_LENGTH('dbo.Users', 'AllowedProjects') IS NULL ALTER TABLE dbo.Users ADD AllowedProjects NVARCHAR(200) NULL`);
+        await runQuery(`IF COL_LENGTH('dbo.Users', 'IsActive') IS NULL ALTER TABLE dbo.Users ADD IsActive BIT NOT NULL CONSTRAINT DF_Users_IsActive DEFAULT 1`);
+        await runQuery(`IF COL_LENGTH('dbo.Users', 'LastLoginAt') IS NULL ALTER TABLE dbo.Users ADD LastLoginAt DATETIME2 NULL`);
+
+        // Audit log untuk login, upload, ETL, user management, dan backup.
+        await runQuery(`
+            IF OBJECT_ID('dbo.Audit_Log', 'U') IS NULL
+            CREATE TABLE dbo.Audit_Log (
+                LogID INT IDENTITY(1,1) PRIMARY KEY,
+                Username NVARCHAR(100) NULL,
+                Action NVARCHAR(50) NOT NULL,
+                Detail NVARCHAR(1000) NULL,
+                IP NVARCHAR(64) NULL,
+                CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_Audit_Log_CreatedAt DEFAULT SYSUTCDATETIME()
+            )
+        `);
+
+        const adminHash = bcrypt.hashSync('admin123', 10);
+        const userHash = bcrypt.hashSync('user123', 10);
+
         const admin = await runQuery(`SELECT COUNT(*) AS n FROM dbo.Users WHERE Username = 'admin'`);
         if (admin.first[0].n === 0) {
-            await runQuery(`INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role) VALUES ('admin', 'admin123', 'Chief Administrator', 'Admin')`);
+            await runQuery(`INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role, AllowedProjects, IsActive) VALUES ('admin', ?, 'Chief Administrator', 'Admin', NULL, 1)`, [adminHash]);
         }
         const userAcc = await runQuery(`SELECT COUNT(*) AS n FROM dbo.Users WHERE Username = 'user'`);
         if (userAcc.first[0].n === 0) {
-            await runQuery(`INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role) VALUES ('user', 'user123', 'Exploration User', 'User')`);
+            await runQuery(`INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role, AllowedProjects, IsActive) VALUES ('user', ?, 'Exploration User', 'User', NULL, 1)`, [userHash]);
         } else {
             await runQuery(`UPDATE dbo.Users SET Role = 'User' WHERE Username = 'user'`);
         }
-        console.log('✅ Model role siap (Admin & User).');
+
+        // Hash semua password plain text lama. Login tetap bisa memakai bcrypt.
+        const plain = await runQuery(`SELECT UserID, PasswordHash FROM dbo.Users WHERE PasswordHash IS NOT NULL AND PasswordHash NOT LIKE '$2%'`);
+        for (const row of plain.first || []) {
+            const hashed = await bcrypt.hash(String(row.PasswordHash), 10);
+            await runQuery(`UPDATE dbo.Users SET PasswordHash = ? WHERE UserID = ?`, [hashed, row.UserID]);
+        }
+
+        console.log('✅ Model keamanan siap: role, hash password, proyek, audit log.');
     } catch (err) {
-        console.error('⚠️ Auto-migrasi role gagal:', err.message);
+        console.error('⚠️ Auto-migrasi keamanan gagal:', err.message);
     }
 }
 ensureRoleModel();
@@ -270,7 +322,7 @@ ensureRoleModel();
 // Satu koneksi ODBC tidak boleh menerima dua perintah bersamaan. Semua query
 // dan antre. Jangan putus koneksi saat "busy"/timeout: koneksi lama masih
 // dipakai query sebelumnya, dan koneksi baru memicu error berantai.
-async function runQuery(queryString, params = []) {
+async function runQuery(queryString, params = [], timeoutMs = QUERY_TIMEOUT_MS) {
     const execute = async () => {
         if (!activeConnection) {
             await connectWithRetry();
@@ -284,7 +336,7 @@ async function runQuery(queryString, params = []) {
         // berjalan, sehingga koneksi berikutnya kena "Connection is busy".
         const queryObject = {
             query_str: queryString,
-            query_timeout: Math.max(1, Math.ceil(QUERY_TIMEOUT_MS / 1000))
+            query_timeout: Math.max(1, Math.ceil(timeoutMs / 1000))
         };
 
         try {
@@ -334,6 +386,67 @@ function requireRole(...roles) {
 }
 
 // ==============================================================================
+// HELPER: HAK AKSES PROYEK & AUDIT LOG
+// ==============================================================================
+function normalizeAllowedProjects(value) {
+    if (value === null || value === undefined) return null;
+    const parts = (Array.isArray(value) ? value : String(value).split(','))
+        .map((item) => String(item).trim().toUpperCase())
+        .filter(Boolean);
+    return parts.length > 0 ? Array.from(new Set(parts)) : null;
+}
+
+function serializeAllowedProjects(value) {
+    const list = normalizeAllowedProjects(value);
+    return list ? list.join(',') : null;
+}
+
+function allowedProjectList(user) {
+    if (!user) return null;
+    if (user.role === 'Admin') return null;
+    const list = normalizeAllowedProjects(user.allowedProjects);
+    return list && list.length > 0 ? list : null;
+}
+
+function isProjectAllowed(user, code) {
+    if (!code || String(code).toUpperCase() === 'ALL') return true;
+    const allowed = allowedProjectList(user);
+    return !allowed || allowed.includes(String(code).toUpperCase());
+}
+
+function projectScopeSql(alias, user, params) {
+    const allowed = allowedProjectList(user);
+    if (!allowed) return '';
+    params.push(...allowed);
+    return ` AND ${alias}.PROJECT IN (${allowed.map(() => '?').join(',')})`;
+}
+
+async function writeAudit(req, action, detail = null) {
+    try {
+        await runQuery(
+            `INSERT INTO dbo.Audit_Log (Username, Action, Detail, IP) VALUES (?, ?, ?, ?)`,
+            [
+                req?.user?.username || req?.body?.username || null,
+                String(action).slice(0, 50),
+                detail ? String(detail).slice(0, 1000) : null,
+                (req?.ip || req?.socket?.remoteAddress || null)
+            ]
+        );
+    } catch (err) {
+        console.warn('Audit log gagal:', err.message);
+    }
+}
+
+function readJsonFile(filePath) {
+    try {
+        if (!fs.existsSync(filePath)) return null;
+        return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch {
+        return null;
+    }
+}
+
+// ==============================================================================
 // 1. AUTHENTICATION ENDPOINTS
 // ==============================================================================
 
@@ -352,24 +465,41 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
         }
 
         const user = users[0];
-        // Support bcrypt or direct comparison for seeds
-        let isMatch = (password === user.PasswordHash);
-        if (!isMatch && user.PasswordHash.startsWith('$2')) {
+        if (user.IsActive === false || user.IsActive === 0) {
+            await writeAudit(req, 'LOGIN_DENIED', `Akun nonaktif: ${user.Username}`);
+            return res.status(403).json({ success: false, message: 'Akun ini dinonaktifkan. Hubungi Admin.' });
+        }
+
+        // Dukung bcrypt. Password plain text lama otomatis di-hash saat login sukses.
+        let isMatch = false;
+        if (String(user.PasswordHash || '').startsWith('$2')) {
             isMatch = await bcrypt.compare(password, user.PasswordHash);
+        } else {
+            isMatch = password === user.PasswordHash;
         }
 
         if (!isMatch) {
+            await writeAudit(req, 'LOGIN_FAILED', `Password salah untuk: ${user.Username}`);
             return res.status(401).json({ success: false, message: 'Username atau password salah.' });
         }
+
+        if (!String(user.PasswordHash || '').startsWith('$2')) {
+            const hashed = await bcrypt.hash(password, 10);
+            await runQuery(`UPDATE dbo.Users SET PasswordHash = ? WHERE UserID = ?`, [hashed, user.UserID]);
+        }
+
+        await runQuery(`UPDATE dbo.Users SET LastLoginAt = SYSUTCDATETIME() WHERE UserID = ?`, [user.UserID]);
 
         const tokenPayload = {
             userId: user.UserID,
             username: user.Username,
             fullName: user.FullName,
-            role: user.Role
+            role: user.Role,
+            allowedProjects: normalizeAllowedProjects(user.AllowedProjects)
         };
 
         const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '24h' });
+        await writeAudit(req, 'LOGIN_SUCCESS', `Login berhasil: ${user.Username}`);
 
         res.json({
             success: true,
@@ -384,20 +514,205 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
 });
 
 // GET /api/auth/me
-app.get('/api/auth/me', authenticateToken, (req, res) => {
-    res.json({
-        success: true,
-        user: req.user
-    });
+app.get('/api/auth/me', authenticateToken, async (req, res) => {
+    try {
+        const result = await runQuery(
+            `SELECT UserID, Username, FullName, Role, AllowedProjects, IsActive FROM dbo.Users WHERE UserID = ?`,
+            [req.user.userId]
+        );
+        const user = (result.first || [])[0];
+        if (!user) {
+            return res.status(401).json({ success: false, message: 'Sesi tidak valid.' });
+        }
+        if (user.IsActive === false || user.IsActive === 0) {
+            return res.status(403).json({ success: false, message: 'Akun ini dinonaktifkan.' });
+        }
+        res.json({
+            success: true,
+            user: {
+                userId: user.UserID,
+                username: user.Username,
+                fullName: user.FullName,
+                role: user.Role,
+                allowedProjects: normalizeAllowedProjects(user.AllowedProjects)
+            }
+        });
+    } catch (err) {
+        console.error('Error /api/auth/me:', err);
+        res.status(500).json({ success: false, message: 'Gagal mengambil data sesi.', error: 'INTERNAL_ERROR' });
+    }
+});
+
+// POST /api/auth/change-password (semua user login)
+app.post('/api/auth/change-password', authenticateToken, async (req, res) => {
+    const { oldPassword, newPassword } = req.body || {};
+    if (!oldPassword || !newPassword) {
+        return res.status(400).json({ success: false, message: 'Password lama dan password baru wajib diisi.' });
+    }
+    if (String(newPassword).length < 6) {
+        return res.status(400).json({ success: false, message: 'Password baru minimal 6 karakter.' });
+    }
+
+    try {
+        const result = await runQuery(`SELECT UserID, PasswordHash FROM dbo.Users WHERE UserID = ?`, [req.user.userId]);
+        const user = (result.first || [])[0];
+        if (!user) return res.status(404).json({ success: false, message: 'User tidak ditemukan.' });
+
+        const hash = String(user.PasswordHash || '');
+        const isMatch = hash.startsWith('$2')
+            ? await bcrypt.compare(oldPassword, hash)
+            : oldPassword === hash;
+        if (!isMatch) {
+            await writeAudit(req, 'PASSWORD_CHANGE_FAILED', 'Password lama salah.');
+            return res.status(400).json({ success: false, message: 'Password lama salah.' });
+        }
+
+        const newHash = await bcrypt.hash(newPassword, 10);
+        await runQuery(`UPDATE dbo.Users SET PasswordHash = ? WHERE UserID = ?`, [newHash, user.UserID]);
+        await writeAudit(req, 'PASSWORD_CHANGE', 'Password diubah sendiri.');
+        res.json({ success: true, message: 'Password berhasil diubah.' });
+    } catch (err) {
+        console.error('Error /api/auth/change-password:', err);
+        res.status(500).json({ success: false, message: 'Gagal mengubah password.', error: 'INTERNAL_ERROR' });
+    }
 });
 
 // GET /api/auth/users (Admin only)
 app.get('/api/auth/users', authenticateToken, requireRole('Admin'), async (req, res) => {
     try {
-        const result = await runQuery(`SELECT UserID, Username, FullName, Role, CreatedAt FROM dbo.Users ORDER BY UserID`);
+        const result = await runQuery(`
+            SELECT UserID, Username, FullName, Role, AllowedProjects, IsActive, LastLoginAt, CreatedAt
+            FROM dbo.Users
+            ORDER BY UserID
+        `);
+        const data = (result.first || []).map((u) => ({
+            ...u,
+            AllowedProjects: normalizeAllowedProjects(u.AllowedProjects)
+        }));
+        res.json({ success: true, data });
+    } catch (err) {
+        console.error('Error /api/auth/users:', err);
+        res.status(500).json({ success: false, message: 'Gagal mengambil data user.', error: 'INTERNAL_ERROR' });
+    }
+});
+
+// POST /api/auth/users (Admin only)
+app.post('/api/auth/users', authenticateToken, requireRole('Admin'), async (req, res) => {
+    const { username, password, fullName, role = 'User', allowedProjects, isActive = true } = req.body || {};
+    if (!username || !password || !fullName) {
+        return res.status(400).json({ success: false, message: 'Username, password, dan nama lengkap wajib diisi.' });
+    }
+    if (String(password).length < 6) {
+        return res.status(400).json({ success: false, message: 'Password minimal 6 karakter.' });
+    }
+    if (!['Admin', 'User'].includes(role)) {
+        return res.status(400).json({ success: false, message: 'Role harus Admin atau User.' });
+    }
+
+    try {
+        const exists = await runQuery(`SELECT COUNT(*) AS n FROM dbo.Users WHERE Username = ?`, [username.trim()]);
+        if (exists.first[0].n > 0) {
+            return res.status(409).json({ success: false, message: 'Username sudah dipakai.' });
+        }
+        const hash = await bcrypt.hash(password, 10);
+        await runQuery(
+            `INSERT INTO dbo.Users (Username, PasswordHash, FullName, Role, AllowedProjects, IsActive)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+                username.trim(),
+                hash,
+                fullName.trim(),
+                role,
+                serializeAllowedProjects(allowedProjects),
+                isActive === false || isActive === 0 ? 0 : 1
+            ]
+        );
+        await writeAudit(req, 'USER_CREATE', `Membuat user ${username.trim()} (${role}).`);
+        res.json({ success: true, message: `User ${username.trim()} berhasil dibuat.` });
+    } catch (err) {
+        console.error('Error POST /api/auth/users:', err);
+        res.status(500).json({ success: false, message: 'Gagal membuat user.', error: 'INTERNAL_ERROR' });
+    }
+});
+
+// PATCH /api/auth/users/:id (Admin only)
+app.patch('/api/auth/users/:id', authenticateToken, requireRole('Admin'), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, message: 'ID user tidak valid.' });
+    }
+
+    const { fullName, role, password, allowedProjects, isActive } = req.body || {};
+    if (role !== undefined && !['Admin', 'User'].includes(role)) {
+        return res.status(400).json({ success: false, message: 'Role harus Admin atau User.' });
+    }
+    if (password !== undefined && String(password).length < 6) {
+        return res.status(400).json({ success: false, message: 'Password minimal 6 karakter.' });
+    }
+    if (id === Number(req.user.userId)) {
+        if (role !== undefined && role !== 'Admin') {
+            return res.status(400).json({ success: false, message: 'Admin tidak bisa menurunkan role dirinya sendiri.' });
+        }
+        if (isActive === false || isActive === 0) {
+            return res.status(400).json({ success: false, message: 'Admin tidak bisa menonaktifkan akunnya sendiri.' });
+        }
+    }
+
+    try {
+        const existing = await runQuery(`SELECT UserID FROM dbo.Users WHERE UserID = ?`, [id]);
+        if (!existing.first.length) {
+            return res.status(404).json({ success: false, message: 'User tidak ditemukan.' });
+        }
+
+        const updates = [];
+        const params = [];
+        if (fullName !== undefined) {
+            updates.push('FullName = ?');
+            params.push(String(fullName).trim());
+        }
+        if (role !== undefined) {
+            updates.push('Role = ?');
+            params.push(role);
+        }
+        if (password !== undefined) {
+            updates.push('PasswordHash = ?');
+            params.push(await bcrypt.hash(String(password), 10));
+        }
+        if (allowedProjects !== undefined) {
+            updates.push('AllowedProjects = ?');
+            params.push(serializeAllowedProjects(allowedProjects));
+        }
+        if (isActive !== undefined) {
+            updates.push('IsActive = ?');
+            params.push(isActive === false || isActive === 0 ? 0 : 1);
+        }
+        if (updates.length === 0) {
+            return res.status(400).json({ success: false, message: 'Tidak ada perubahan.' });
+        }
+
+        params.push(id);
+        await runQuery(`UPDATE dbo.Users SET ${updates.join(', ')} WHERE UserID = ?`, params);
+        await writeAudit(req, 'USER_UPDATE', `Update user ID ${id}.`);
+        res.json({ success: true, message: 'User berhasil diperbarui.' });
+    } catch (err) {
+        console.error('Error PATCH /api/auth/users:', err);
+        res.status(500).json({ success: false, message: 'Gagal memperbarui user.', error: 'INTERNAL_ERROR' });
+    }
+});
+
+// GET /api/audit-log (Admin only)
+app.get('/api/audit-log', authenticateToken, requireRole('Admin'), async (req, res) => {
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+    try {
+        const result = await runQuery(`
+            SELECT TOP (${limit}) LogID, Username, Action, Detail, IP, CreatedAt
+            FROM dbo.Audit_Log
+            ORDER BY LogID DESC
+        `);
         res.json({ success: true, data: result.first });
     } catch (err) {
-        res.status(500).json({ success: false, message: 'Gagal mengambil data user.', error: 'INTERNAL_ERROR' });
+        console.error('Error /api/audit-log:', err);
+        res.status(500).json({ success: false, message: 'Gagal mengambil audit log.', error: 'INTERNAL_ERROR' });
     }
 });
 
@@ -406,7 +721,7 @@ app.get('/api/auth/users', authenticateToken, requireRole('Admin'), async (req, 
 // ==============================================================================
 
 // POST /api/upload (Admin & User - Import file dan pemrosesan otomatis)
-app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.single('file'), (req, res) => {
+app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.single('file'), async (req, res) => {
     if (!req.file) {
         return res.status(400).json({ success: false, message: 'Tidak ada file yang diunggah.' });
     }
@@ -414,6 +729,7 @@ app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.
     const autoProcess = req.query.autoProcess === 'true' || req.body.autoProcess === 'true' || req.body.autoProcess === true;
 
     if (!autoProcess) {
+        await writeAudit(req, 'UPLOAD', `Upload file ${req.file.originalname} (tanpa ETL).`);
         return res.json({
             success: true,
             message: `File '${req.file.originalname}' berhasil diunggah ke folder server!`,
@@ -452,6 +768,7 @@ app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.
     processInstance.on('close', (code) => {
         if (code === 0) {
             clearDashboardCache();
+            writeAudit(req, 'UPLOAD_ETL', `Upload + ETL sukses: ${req.file.originalname}.`);
             res.json({
                 success: true,
                 message: `File '${req.file.originalname}' berhasil diunggah dan seluruh Pipeline ETL sukses diproses!`,
@@ -463,6 +780,7 @@ app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.
                 logs: output
             });
         } else {
+            writeAudit(req, 'UPLOAD_ETL_FAILED', `Upload + ETL gagal (kode ${code}): ${req.file.originalname}.`);
             res.status(500).json({
                 success: false,
                 message: `File diunggah namun proses ETL otomatis keluar dengan kode ${code}.`,
@@ -532,6 +850,7 @@ app.post('/api/manual-entry', authenticateToken, requireRole('Admin', 'User'), a
         }
 
         clearDashboardCache();
+        await writeAudit(req, 'MANUAL_ENTRY', `Simpan titik ${bhid} (${commodity}, proyek ${project || (isNickel ? 'MAR' : 'BEI')}).`);
         res.json({
             success: true,
             message: `Titik bor ${bhid} (${commodity}) berhasil disimpan ke database.`,
@@ -551,6 +870,7 @@ app.post('/api/manual-entry', authenticateToken, requireRole('Admin', 'User'), a
 app.post('/api/sync-etl', authenticateToken, requireRole('Admin', 'User'), (req, res) => {
     const scriptPath = path.resolve(__dirname, '..', 'script', 'main_pipeline.py');
     console.log(`🚀 Menjalankan Pipeline ETL: ${scriptPath}`);
+    writeAudit(req, 'ETL_START', 'Menjalankan master pipeline ETL manual.');
 
     const processInstance = spawn('python', [scriptPath], {
         cwd: path.dirname(scriptPath)
@@ -575,12 +895,14 @@ app.post('/api/sync-etl', authenticateToken, requireRole('Admin', 'User'), (req,
         console.log(`ETL Process exited with code ${code}`);
         if (code === 0) {
             clearDashboardCache();
+            writeAudit(req, 'ETL_SUCCESS', 'Master pipeline ETL manual sukses.');
             res.json({
                 success: true,
                 message: 'Seluruh Pipeline ETL selesai dengan sukses!',
                 logs: output
             });
         } else {
+            writeAudit(req, 'ETL_FAILED', `Master pipeline ETL gagal (kode ${code}).`);
             res.status(500).json({
                 success: false,
                 message: `Pipeline ETL gagal dengan kode keluar ${code}.`,
@@ -597,23 +919,26 @@ app.post('/api/sync-etl', authenticateToken, requireRole('Admin', 'User'), (req,
 // ==============================================================================
 
 // GET /api/projects (Daftar Proyek & Statistik Agregat)
-app.get('/api/projects', async (req, res) => {
+app.get('/api/projects', authenticateToken, async (req, res) => {
     try {
+        const params = [];
+        const scope = projectScopeSql('m', req.user, params);
         const result = await runQuery(`
             SELECT 
-                PROJECT AS code,
-                Komoditas AS commodity,
+                m.PROJECT AS code,
+                m.Komoditas AS commodity,
                 COUNT(*) AS totalHoles,
-                ROUND(SUM(Total_Depth), 2) AS totalDepth,
-                ROUND(AVG(Total_Depth), 2) AS avgDepth,
-                MIN(Latitude) AS minLat,
-                MAX(Latitude) AS maxLat,
-                MIN(Longitude) AS minLon,
-                MAX(Longitude) AS maxLon
-            FROM dbo.vw_Unified_Map_Geomin
-            GROUP BY PROJECT, Komoditas
-            ORDER BY Komoditas DESC, PROJECT ASC
-        `);
+                ROUND(SUM(m.Total_Depth), 2) AS totalDepth,
+                ROUND(AVG(m.Total_Depth), 2) AS avgDepth,
+                MIN(m.Latitude) AS minLat,
+                MAX(m.Latitude) AS maxLat,
+                MIN(m.Longitude) AS minLon,
+                MAX(m.Longitude) AS maxLon
+            FROM dbo.vw_Unified_Map_Geomin m
+            WHERE 1=1${scope}
+            GROUP BY m.PROJECT, m.Komoditas
+            ORDER BY m.Komoditas DESC, m.PROJECT ASC
+        `, params);
 
         const projectMeta = {
             'PML': { name: 'Pomalaa (PML)', location: 'Kolaka, Sulawesi Tenggara', description: 'Tambang Nikel Pomalaa Unit Bisnis Pertambangan Nikel' },
@@ -666,7 +991,7 @@ app.get('/api/projects', async (req, res) => {
 });
 
 // GET /api/files (Katalog berkas CSV & Excel yang ada di dalam sistem)
-app.get('/api/files', (req, res) => {
+app.get('/api/files', authenticateToken, (req, res) => {
     try {
         const rawFiles = fs.readdirSync(RAW_DIR)
             .filter(f => !f.startsWith('~$') && (f.endsWith('.csv') || f.endsWith('.xlsx') || f.endsWith('.xls')));
@@ -738,17 +1063,19 @@ app.get('/api/files', (req, res) => {
 });
 
 // GET /api/date-range (Rentang tanggal pemboran yang tersedia untuk filter periode)
-app.get('/api/date-range', async (req, res) => {
+app.get('/api/date-range', authenticateToken, async (req, res) => {
     try {
         // Rentang harus mengikuti data yang benar-benar tampil di dashboard (RKAB 2026).
+        const params = [];
+        const scope = projectScopeSql('m', req.user, params);
         const result = await runQuery(`
             SELECT
-                MIN(TanggalMulai) AS minDate,
-                MAX(TanggalMulai) AS maxDate,
-                COUNT(TanggalMulai) AS totalWithDate
-            FROM dbo.vw_Unified_Map_Geomin
-            WHERE TanggalMulai IS NOT NULL
-        `);
+                MIN(m.TanggalMulai) AS minDate,
+                MAX(m.TanggalMulai) AS maxDate,
+                COUNT(m.TanggalMulai) AS totalWithDate
+            FROM dbo.vw_Unified_Map_Geomin m
+            WHERE m.TanggalMulai IS NOT NULL${scope}
+        `, params);
         const row = (result.first || [])[0] || {};
         res.json({
             success: true,
@@ -764,8 +1091,11 @@ app.get('/api/date-range', async (req, res) => {
 
 // GET /api/resume-dashboard (Widget Gauge Chart RKAB Plan vs Actual, dinamis per proyek dari Dim_Plan_Tahunan)
 // GET /api/resume-dashboard (Widget Gauge Chart RKAB Plan vs Actual, dinamis per proyek & agregasi komoditas)
-app.get('/api/resume-dashboard', async (req, res) => {
+app.get('/api/resume-dashboard', authenticateToken, async (req, res) => {
     let { project } = req.query;
+    if (project && project.toUpperCase() !== 'ALL' && !isProjectAllowed(req.user, project)) {
+        return res.status(403).json({ success: false, message: 'Anda tidak punya akses ke proyek ini.' });
+    }
     const from = dateParam(req.query.from);
     const to = dateParam(req.query.to);
 
@@ -796,13 +1126,17 @@ app.get('/api/resume-dashboard', async (req, res) => {
                 FROM dbo.vw_Unified_Map_Geomin m
                 WHERE Flag_RKAB = 1 AND Tahun = 2026
         `;
+        resumeQuery += projectScopeSql('m', req.user, params);
         resumeQuery += dateWhere('m', from, to, params);
         resumeQuery += `
                 GROUP BY PROJECT
             ), Rencana AS (
                 SELECT Tahun, PROJECT, Komoditas, Target_Meter_Bor, Target_Jumlah_Titik
-                FROM dbo.Dim_Plan_Tahunan
+                FROM dbo.Dim_Plan_Tahunan p
                 WHERE PROJECT <> 'ALL' AND PROJECT NOT IN ('PMI', 'MIT')
+        `;
+        resumeQuery += projectScopeSql('p', req.user, params);
+        resumeQuery += `
             )
             SELECT
                 ISNULL(p.Tahun, 2026) AS Tahun,
@@ -952,21 +1286,24 @@ app.get('/api/resume-dashboard', async (req, res) => {
 });
 
 // GET /api/geology-zones (Daftar Zonasi Litologi/Mineralogi Geologi & Statistik)
-app.get('/api/geology-zones', async (req, res) => {
+app.get('/api/geology-zones', authenticateToken, async (req, res) => {
     try {
+        const params = [];
+        const scope = projectScopeSql('m', req.user, params);
         const result = await runQuery(`
             SELECT 
-                Komoditas AS commodity,
-                Ore_Zone AS zone,
+                m.Komoditas AS commodity,
+                m.Ore_Zone AS zone,
                 COUNT(*) AS totalHoles,
-                ROUND(AVG(Kadar_Utama), 2) AS avgGrade,
-                ROUND(MIN(Kadar_Utama), 2) AS minGrade,
-                ROUND(MAX(Kadar_Utama), 2) AS maxGrade,
-                ROUND(SUM(Total_Depth), 2) AS totalDepth
-            FROM dbo.vw_Unified_Map_Geomin
-            GROUP BY Komoditas, Ore_Zone
-            ORDER BY Komoditas DESC, totalHoles DESC
-        `);
+                ROUND(AVG(m.Kadar_Utama), 2) AS avgGrade,
+                ROUND(MIN(m.Kadar_Utama), 2) AS minGrade,
+                ROUND(MAX(m.Kadar_Utama), 2) AS maxGrade,
+                ROUND(SUM(m.Total_Depth), 2) AS totalDepth
+            FROM dbo.vw_Unified_Map_Geomin m
+            WHERE 1=1${scope}
+            GROUP BY m.Komoditas, m.Ore_Zone
+            ORDER BY m.Komoditas DESC, totalHoles DESC
+        `, params);
 
         const zonePalette = {
             'Saprolite (High Grade)': { color: '#f97316', description: 'Zona bijih nikel kadar tinggi (High Grade Saprolite)' },
@@ -1000,10 +1337,14 @@ app.get('/api/geology-zones', async (req, res) => {
 });
 
 // GET /api/qc-matrix (Matriks QA/QC Kelengkapan Data per BHID dengan Ore_Zone & Filter Cut-off Grade)
-app.get('/api/qc-matrix', async (req, res) => {
+app.get('/api/qc-matrix', authenticateToken, async (req, res) => {
     let { project, minGrade, maxGrade, oreZone } = req.query;
     const from = dateParam(req.query.from);
     const to = dateParam(req.query.to);
+
+    if (project && project.toUpperCase() !== 'ALL' && !isProjectAllowed(req.user, project)) {
+        return res.status(403).json({ success: false, message: 'Anda tidak punya akses ke proyek ini.' });
+    }
 
     if (project) {
         const pUpper = project.trim().toUpperCase();
@@ -1034,6 +1375,8 @@ app.get('/api/qc-matrix', async (req, res) => {
             WHERE 1=1
         `;
         const params = [];
+
+        query += projectScopeSql('qc', req.user, params);
 
         if (project && project.toUpperCase() !== 'ALL') {
             query += ` AND qc.PROJECT = ?`;
@@ -1074,10 +1417,14 @@ app.get('/api/qc-matrix', async (req, res) => {
 });
 
 // GET /api/map-data (Spatial drillholes map data dengan Collar, Geologi, Dens, MC, Sample_Site persis Power BI)
-app.get('/api/map-data', async (req, res) => {
+app.get('/api/map-data', authenticateToken, async (req, res) => {
     let { project, minGrade, maxGrade, oreZone } = req.query;
     const from = dateParam(req.query.from);
     const to = dateParam(req.query.to);
+
+    if (project && project.toUpperCase() !== 'ALL' && !isProjectAllowed(req.user, project)) {
+        return res.status(403).json({ success: false, message: 'Anda tidak punya akses ke proyek ini.' });
+    }
 
     if (project) {
         const pUpper = project.trim().toUpperCase();
@@ -1123,6 +1470,8 @@ app.get('/api/map-data', async (req, res) => {
             WHERE 1=1
         `;
         const params = [];
+
+        query += projectScopeSql('m', req.user, params);
 
         if (project && project.toUpperCase() !== 'ALL') {
             query += ` AND m.PROJECT = ?`;
@@ -1183,7 +1532,7 @@ app.get('/api/map-data', async (req, res) => {
 });
 
 // GET /api/data-health (Diagnostik kualitas data: koordinat, proyek, komoditas, kelengkapan QC)
-app.get('/api/data-health', async (req, res) => {
+app.get('/api/data-health', authenticateToken, requireRole('Admin'), async (req, res) => {
     try {
         const result = await runQuery(`
             SELECT
@@ -1277,7 +1626,7 @@ app.get('/api/data-health', async (req, res) => {
 });
 
 // GET /api/iup-geojson (IUP Boundary Layer)
-app.get('/api/iup-geojson', (req, res) => {
+app.get('/api/iup-geojson', authenticateToken, (req, res) => {
     const jsonPath = path.resolve(__dirname, '..', 'iup', 'IUP_Antam.json');
     if (!fs.existsSync(jsonPath)) {
         return res.status(404).json({ success: false, message: 'File IUP_Antam.json tidak ditemukan.' });
@@ -1296,6 +1645,9 @@ app.get('/api/iup-geojson', (req, res) => {
 
 // GET /api/embed-token (Power BI Embedded Configuration)
 app.get('/api/embed-token', authenticateToken, (req, res) => {
+    if (!POWERBI_ENABLED) {
+        return res.status(404).json({ success: false, message: 'Power BI tidak diaktifkan pada server ini.' });
+    }
     const embedUrl = process.env.POWERBI_EMBED_URL || '';
     res.json({
         success: true,
@@ -1304,6 +1656,86 @@ app.get('/api/embed-token', authenticateToken, (req, res) => {
         accessToken: 'dummy_embed_token_for_iframe_or_pbi_client',
         expiration: new Date(Date.now() + 3600 * 1000).toISOString()
     });
+});
+
+// GET /api/health (Health check publik untuk monitoring uptime)
+app.get('/api/health', async (req, res) => {
+    const startedAt = process.uptime();
+    let dbOk = false;
+    let dbError = null;
+    try {
+        await runQuery('SELECT 1 AS ok');
+        dbOk = true;
+    } catch (err) {
+        dbError = err.message;
+    }
+
+    res.json({
+        success: true,
+        status: dbOk ? 'ok' : 'degraded',
+        database: {
+            connected: dbOk,
+            server: SERVER,
+            name: DATABASE,
+            error: dbError
+        },
+        powerbiEnabled: POWERBI_ENABLED,
+        uptimeSeconds: Math.round(startedAt),
+        timestamp: new Date().toISOString()
+    });
+});
+
+// GET /api/config (Konfigurasi tampilan yang aman untuk frontend)
+app.get('/api/config', authenticateToken, (req, res) => {
+    res.json({
+        success: true,
+        powerbiEnabled: POWERBI_ENABLED,
+        powerbiConfigured: Boolean(process.env.POWERBI_EMBED_URL),
+        allowedProjects: allowedProjectList(req.user),
+        projects: ['PML', 'KNT', 'MLT', 'BEI'],
+        role: req.user.role
+    });
+});
+
+// POST /api/backup-db (Admin only, backup penuh ke folder backup)
+app.post('/api/backup-db', authenticateToken, requireRole('Admin'), async (req, res) => {
+    try {
+        if (!fs.existsSync(BACKUP_DIR)) {
+            fs.mkdirSync(BACKUP_DIR, { recursive: true });
+        }
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '_');
+        const fileName = `${DATABASE}_${stamp}.bak`;
+        const backupPath = path.join(BACKUP_DIR, fileName);
+        const safeDb = String(DATABASE).replace(/]/g, ']]');
+        const safePath = backupPath.replace(/'/g, "''");
+
+        await runQuery(
+            `BACKUP DATABASE [${safeDb}] TO DISK = N'${safePath}' WITH INIT, COPY_ONLY`,
+            [],
+            10 * 60 * 1000
+        );
+
+        const stats = fs.existsSync(backupPath) ? fs.statSync(backupPath) : null;
+        await writeAudit(req, 'DB_BACKUP', `Backup database ke ${fileName} (${stats ? stats.size : 0} byte).`);
+
+        res.json({
+            success: true,
+            message: 'Backup database berhasil dibuat.',
+            file: {
+                name: fileName,
+                path: backupPath,
+                sizeBytes: stats ? stats.size : 0
+            }
+        });
+    } catch (err) {
+        console.error('Error /api/backup-db:', err);
+        await writeAudit(req, 'DB_BACKUP_FAILED', err.message);
+        res.status(500).json({
+            success: false,
+            message: 'Backup database gagal. Pastikan service SQL Server punya izin tulis ke folder backup.',
+            error: err.message
+        });
+    }
 });
 
 app.listen(PORT, () => {

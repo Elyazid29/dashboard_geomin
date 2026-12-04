@@ -3,7 +3,8 @@ param(
     [string]$Database = "geomin",
     [switch]$SkipRestore,
     [switch]$SkipInstall,
-    [switch]$ForceRestore
+    [switch]$ForceRestore,
+    [switch]$RegisterTasks
 )
 
 $ErrorActionPreference = "Stop"
@@ -116,6 +117,10 @@ if (-not $SkipRestore) {
 Write-Step "Membuat konfigurasi environment"
 $rawFolder = Join-Path $root "raw"
 New-Item -ItemType Directory -Path $rawFolder -Force | Out-Null
+$logsFolder = Join-Path $root "logs"
+New-Item -ItemType Directory -Path $logsFolder -Force | Out-Null
+$backupFolder = Join-Path $root "backup"
+New-Item -ItemType Directory -Path $backupFolder -Force | Out-Null
 
 $backendEnvPath = Join-Path $root "backend\.env"
 if (-not (Test-Path $backendEnvPath)) {
@@ -128,6 +133,7 @@ if (-not (Test-Path $backendEnvPath)) {
         "RAW_FOLDER=$rawFolder",
         "FRONTEND_ORIGIN=http://localhost:3000",
         "JWT_SECRET=$jwt",
+        "POWERBI_ENABLED=false",
         "POWERBI_EMBED_URL="
     )
     Set-Content -Path $backendEnvPath -Value $backendEnv -Encoding UTF8
@@ -180,3 +186,16 @@ Write-Step "Selesai"
 Write-Host "Setup berhasil." -ForegroundColor Green
 Write-Host "Jalankan web dengan: .\start.ps1"
 Write-Host "Login: admin / admin123 atau user / user123"
+
+if ($RegisterTasks) {
+    Write-Step "Mendaftarkan scheduled task"
+    & (Join-Path $root "register-tasks.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Pendaftaran task gagal. Jalankan PowerShell sebagai Administrator lalu:" -ForegroundColor Yellow
+        Write-Host "  .\register-tasks.ps1" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host ""
+    Write-Host "Opsional: daftarkan auto-start, backup harian, dan ETL harian:" -ForegroundColor Cyan
+    Write-Host "  .\register-tasks.ps1   (jalankan sebagai Administrator)" -ForegroundColor Cyan
+}

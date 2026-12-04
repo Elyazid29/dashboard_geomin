@@ -12,7 +12,10 @@ import {
   ShieldCheck,
   Pickaxe,
   Database,
-  ExternalLink
+  ExternalLink,
+  Activity,
+  Users,
+  KeyRound
 } from 'lucide-react';
 
 export default function Navbar() {
@@ -116,6 +119,51 @@ export default function Navbar() {
             <span>Input Data &amp; Sync ETL</span>
           </Link>
         )}
+
+        {isAdmin && (
+          <>
+            <Link
+              href="/users"
+              onClick={(e) => handleNavClick('/users', e)}
+              aria-current={pathname === '/users' ? 'page' : undefined}
+              className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold no-underline transition active:scale-95 ${
+                pathname === '/users'
+                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Users size={15} />
+              <span>Users</span>
+            </Link>
+            <Link
+              href="/monitoring"
+              onClick={(e) => handleNavClick('/monitoring', e)}
+              aria-current={pathname === '/monitoring' ? 'page' : undefined}
+              className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold no-underline transition active:scale-95 ${
+                pathname === '/monitoring'
+                  ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Activity size={15} />
+              <span>Monitoring</span>
+            </Link>
+          </>
+        )}
+
+        <Link
+          href="/account"
+          onClick={(e) => handleNavClick('/account', e)}
+          aria-current={pathname === '/account' ? 'page' : undefined}
+          className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold no-underline transition active:scale-95 ${
+            pathname === '/account'
+              ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <KeyRound size={15} />
+          <span>Akun</span>
+        </Link>
       </nav>
 
       {/* Right controls: User Profile & Actions */}

@@ -56,10 +56,13 @@ export default function InputDataPage() {
 
   // Fetch Existing Files from Backend
   const fetchSystemFiles = async () => {
+    if (!token) return;
     setFilesLoading(true);
     try {
       const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-      const res = await axios.get(`${baseUrl}/api/files`);
+      const res = await axios.get(`${baseUrl}/api/files`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
       if (res.data.success && res.data.data) {
         setSystemFiles(res.data.data);
       }
@@ -77,10 +80,11 @@ export default function InputDataPage() {
   }, [user, authLoading, router]);
 
   useEffect(() => {
-    if (user && isUser) {
+    if (user && isUser && token) {
       fetchSystemFiles();
     }
-  }, [user, isUser]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, isUser, token]);
 
   if (authLoading) {
     return (

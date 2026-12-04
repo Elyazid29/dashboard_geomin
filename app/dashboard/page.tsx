@@ -71,11 +71,16 @@ async function apiGet(path: string, config?: any) {
 }
 
 export default function DashboardPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, token, loading: authLoading } = useAuth();
   const router = useRouter();
+  const authHeaders = React.useMemo(
+    () => (token ? { Authorization: `Bearer ${token}` } : undefined),
+    [token]
+  );
 
   // Mode Switcher: Native Enterprise Suite vs Power BI iFrame
   const [viewMode, setViewMode] = useState<'suite' | 'powerbi'>('suite');
+  const [powerbiEnabled, setPowerbiEnabled] = useState<boolean>(false);
 
   // Filter 1: Project Filter ('ALL' | 'PML' | 'KNT' | 'MLT' | 'BEI')
   const [selectedProject, setSelectedProject] = useState<string>('ALL');
@@ -106,8 +111,9 @@ export default function DashboardPage() {
 
   // Fetch Projects List Once
   const fetchProjects = async () => {
+    if (!authHeaders) return;
     try {
-      const res = await apiGet('/api/projects');
+      const res = await apiGet('/api/projects', { headers: authHeaders });
       if (res.data.success && res.data.projects) {
         setProjectList(res.data.projects);
       }
@@ -118,8 +124,9 @@ export default function DashboardPage() {
 
   // Fetch rentang tanggal yang tersedia
   const fetchDateRange = async () => {
+    if (!authHeaders) return;
     try {
-      const res = await apiGet('/api/date-range');
+      const res = await apiGet('/api/date-range', { headers: authHeaders });
       if (res.data.success) setDateRange(res.data);
     } catch (e) {
       console.warn('Gagal memuat rentang tanggal:', e);
@@ -128,6 +135,7 @@ export default function DashboardPage() {
 
   // Fetch Dashboard Data synchronized across SQL Server geomin & views
   const fetchData = useCallback(async () => {
+    if (!authHeaders) return;
     setLoading(true);
     setError('');
     try {
@@ -141,9 +149,9 @@ export default function DashboardPage() {
       if (dateTo) params.to = dateTo;
 
       const [resResume, resQc, resMap] = await Promise.all([
-        apiGet('/api/resume-dashboard', { params }),
-        apiGet('/api/qc-matrix', { params }),
-        apiGet('/api/map-data', { params })
+        apiGet('/api/resume-dashboard', { params, headers: authHeaders }),
+        apiGet('/api/qc-matrix', { params, headers: authHeaders }),
+        apiGet('/api/map-data', { params, headers: authHeaders })
       ]);
 
       if (resResume.data.success) {
@@ -160,12 +168,32 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedProject, minGrade, maxGrade, oreZone, dateFrom, dateTo]);
+  }, [selectedProject, minGrade, maxGrade, oreZone, dateFrom, dateTo, authHeaders]);
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.push('/login');
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
+    if (!authHeaders) return;
     fetchProjects();
     fetchDateRange();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authHeaders]);
+
+  useEffect(() => {
+    if (!authHeaders) return;
+    axios
+      .get(`${API_BASE}/api/config`, { headers: authHeaders })
+      .then((res) => {
+        const enabled = Boolean(res.data?.powerbiEnabled);
+        setPowerbiEnabled(enabled);
+        if (!enabled) setViewMode('suite');
+      })
+      .catch(() => setPowerbiEnabled(false));
+  }, [authHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -226,17 +254,19 @@ export default function DashboardPage() {
                 <span>Enterprise BI Suite</span>
               </button>
 
-              <button
-                onClick={() => setViewMode('powerbi')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  viewMode === 'powerbi'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <BarChart3 size={13} />
-                <span>Power BI Embed (iFrame)</span>
-              </button>
+              {powerbiEnabled && (
+                <button
+                  onClick={() => setViewMode('powerbi')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    viewMode === 'powerbi'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <BarChart3 size={13} />
+                  <span>Power BI Embed (iFrame)</span>
+                </button>
+              )}
             </div>
 
             {/* Refresh Button */}
@@ -460,7 +490,7 @@ export default function DashboardPage() {
         )}
 
         {/* View 2: Power BI Embedded Container */}
-        {viewMode === 'powerbi' && (
+        {viewMode === 'powerbi' && powerbiEnabled && (
           <div className="space-y-4">
             <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-900 flex items-center justify-between">
               <div>

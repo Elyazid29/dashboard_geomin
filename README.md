@@ -20,8 +20,14 @@ Dashboard GIS multi-komoditas untuk data drillhole Nikel dan Bauksit.
 ├── script/              # Pipeline ETL Python
 ├── iup/                 # GeoJSON/batas IUP untuk layer peta
 ├── setup.ps1            # Setup otomatis: restore DB, env, dependency, build
-├── start.ps1            # Jalankan backend + frontend
-├── stop.ps1             # Hentikan backend + frontend
+├── start.ps1            # Jalankan backend + frontend manual
+├── stop.ps1             # Hentikan backend + frontend + scheduled task web
+├── register-tasks.ps1   # Daftarkan auto-start, backup harian, ETL harian
+├── unregister-tasks.ps1 # Hapus scheduled task Geomin
+├── backup-db.ps1        # Backup database ke folder backup/
+├── run-etl.ps1          # Jalankan pipeline ETL (dipakai scheduler)
+├── run-backend.ps1      # Jalankan backend production (dipakai scheduler)
+├── run-frontend.ps1     # Jalankan frontend production (dipakai scheduler)
 ├── PRASYARAT.md         # Link install Node/Python/SQL Server/ODBC
 ├── backend/.env.example
 └── frontend/.env.example
@@ -31,6 +37,7 @@ Folder berikut **tidak** ada di Git dan harus disiapkan sendiri:
 
 - `raw/` — file Excel/CSV sumber ETL
 - `backup/` — backup database
+- `logs/` — log backend, frontend, ETL, dan backup
 - `node_modules/`, `.next/`, `.venv/` — dependency/build lokal
 - `.env`, `.env.local` — konfigurasi rahasia
 
@@ -76,6 +83,18 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 .\stop.ps1
 ```
 
+6. Opsional, daftarkan auto-start, backup harian, dan ETL harian. Buka PowerShell **sebagai Administrator**, lalu:
+
+```powershell
+.\register-tasks.ps1
+```
+
+Atau langsung saat setup:
+
+```powershell
+.\setup.ps1 -RegisterTasks
+```
+
 `setup.ps1` melakukan:
 
 - Restore database `geomin`.
@@ -84,6 +103,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 - `npm install` backend dan frontend.
 - Build frontend.
 - Membuat Python virtualenv dan install requirement ETL.
+- Opsional mendaftarkan scheduled task bila `-RegisterTasks` dipakai.
 
 Jika database atau dependency sudah ada, setup tidak menimpa konfigurasi lama.
 
@@ -143,12 +163,17 @@ DB_DRIVER={ODBC Driver 17 for SQL Server}
 RAW_FOLDER=
 FRONTEND_ORIGIN=http://localhost:3000
 JWT_SECRET=ganti_dengan_secret_acak_minimal_32_karakter
+POWERBI_ENABLED=false
 POWERBI_EMBED_URL=
+DASHBOARD_CACHE_TTL_MS=30000
+QUERY_TIMEOUT_MS=15000
 ```
 
 - `RAW_FOLDER` boleh dikosongkan. Default-nya folder `raw/` di dalam repo.
 - `JWT_SECRET` wajib diganti dengan string acak panjang.
-- `POWERBI_EMBED_URL` boleh dikosongkan jika tidak memakai tab Power BI.
+- Power BI hanya tampil jika `POWERBI_ENABLED=true` **dan** `POWERBI_EMBED_URL` diisi.
+- `DASHBOARD_CACHE_TTL_MS` mengatur cache dashboard (default 30 detik).
+- `QUERY_TIMEOUT_MS` mengatur timeout query SQL (default 15 detik).
 
 ### Frontend
 
@@ -229,6 +254,12 @@ Buka `http://localhost:3000`.
 | `admin` | `admin123` | Admin |
 | `user` | `user123` | User |
 
+- Password disimpan sebagai **hash bcrypt**. Password plain text lama otomatis di-hash saat backend start atau saat login sukses.
+- Setiap user bisa mengganti password sendiri lewat menu **Akun**.
+- Admin bisa menambah user, mengubah role, mereset password, menonaktifkan akun, dan membatasi proyek lewat menu **Users**.
+- User nonaktif tidak bisa login.
+- Admin selalu bisa melihat semua proyek. User hanya melihat proyek yang diizinkan.
+
 Ganti password default sebelum dipakai di lingkungan nyata.
 
 ## Menjalankan ETL
@@ -279,14 +310,111 @@ python script\main_pipeline.py
   - Parameter yang tidak relevan ditampilkan sebagai `–`.
   - Status: `Lengkap`, `Sebagian`, `Belum Ada Assay`.
 
-## Power BI (Opsional)
+## Power BI (Opsional, Default Disembunyikan)
 
-Tab **Power BI Embed** hanya menampilkan report lewat iframe.
+Tab **Power BI Embed** hanya muncul jika dua syarat terpenuhi:
+
+```dotenv
+POWERBI_ENABLED=true
+POWERBI_EMBED_URL=https://app.powerbi.com/view?r=...
+```
+
+Jika salah satu kosong, tab Power BI **tidak tampil** di dashboard. Endpoint `/api/embed-token` juga mengembalikan 404.
+
+Catatan:
 
 - Report Power BI **bukan** sumber data gauge, peta, atau matriks QC native.
 - Filter dashboard tidak mengontrol report Power BI.
-- Isi `POWERBI_EMBED_URL` di `backend/.env` atau `NEXT_PUBLIC_POWERBI_EMBED_URL` di `frontend/.env.local`.
-- Jika dikosongkan, tab Power BI menampilkan pesan bahwa belum dikonfigurasi.
+- Isi kedua nilai di `backend/.env`, lalu restart backend.
+- Jika tidak dipakai, cukup biarkan `POWERBI_ENABLED=false`.
+
+## Keamanan & Hak Akses
+
+- Login memakai JWT 24 jam dan rate limit percobaan login.
+- Password memakai bcrypt.
+- Tabel `dbo.Users` punya kolom `AllowedProjects`, `IsActive`, dan `LastLoginAt`.
+- `AllowedProjects` berisi daftar kode proyek dipisah koma, misal `PML,KNT`. Kosong berarti semua proyek.
+- Backend memfilter endpoint dashboard (`projects`, `date-range`, `resume-dashboard`, `qc-matrix`, `map-data`, `geology-zones`) sesuai proyek yang diizinkan.
+- Request ke proyek yang tidak diizinkan ditolak `403`.
+- Endpoint upload, manual entry, dan ETL tetap membutuhkan login.
+
+## Monitoring & Audit Log
+
+Buka menu **Monitoring** (Admin):
+
+- Status backend dan koneksi database.
+- Uptime backend.
+- Status Power BI aktif/disembunyikan.
+- Kesehatan data: koordinat hilang, QC kosong, tanggal kosong, dan isu lain.
+- Audit log 100 aktivitas terakhir.
+- Tombol **Backup DB** untuk backup manual.
+
+Audit disimpan di `dbo.Audit_Log` dan mencatat:
+
+- Login sukses/gagal, akun nonaktif.
+- Upload file dan hasil ETL.
+- Manual entry titik bor.
+- Perubahan password.
+- Pembuatan/perubahan user.
+- Backup database sukses/gagal.
+
+Endpoint health publik:
+
+```text
+GET http://localhost:5000/api/health
+```
+
+## Auto-Start, Backup Otomatis, dan Scheduler ETL
+
+Semua memakai **Windows Task Scheduler**.
+
+Daftarkan (PowerShell sebagai Administrator):
+
+```powershell
+.\register-tasks.ps1
+```
+
+Task yang dibuat:
+
+| Task | Jadwal | Fungsi |
+|---|---|---|
+| `Geomin Backend` | Saat Windows start (+30 detik) | Menjalankan backend |
+| `Geomin Frontend` | Saat Windows start (+45 detik) | Menjalankan frontend production |
+| `Geomin Backup` | Setiap hari 01:00 | Backup database ke `backup/` |
+| `Geomin ETL` | Setiap hari 02:00 | Menjalankan pipeline ETL |
+
+Ubah jam:
+
+```powershell
+.\register-tasks.ps1 -BackupTime "02:30" -EtlTime "03:00"
+```
+
+Hapus semua task:
+
+```powershell
+.\unregister-tasks.ps1
+```
+
+Backup manual:
+
+```powershell
+.\backup-db.ps1
+```
+
+Backup disimpan sebagai `backup/geomin_YYYYMMDD_HHMMSS.bak`. Default menyimpan 14 backup terakhir.
+
+Log operasional ada di folder `logs/`:
+
+- `backend.log`
+- `frontend.log`
+- `etl.log`
+- `backup.log`
+
+Catatan:
+
+- Scheduled task berjalan sebagai `SYSTEM`.
+- Jika backup gagal karena izin folder, beri service SQL Server akses tulis ke folder `backup/`, atau script otomatis mencoba folder backup default SQL Server lalu menyalinnya.
+- Jangan jalankan `start.ps1` bersamaan dengan task auto-start pada port yang sama.
 
 ## Troubleshooting
 
@@ -320,6 +448,34 @@ sqlcmd -S ".\SQLEXPRESS" -E -d geomin -Q "SELECT 1;"
 - Cek filter proyek, periode, kadar, dan zona.
 - Pastikan file `iup/IUP_Antam.json` ada.
 
+### Backup database gagal
+
+- Pastikan service SQL Server berjalan.
+- Jika pesan izin tulis, beri service SQL Server akses ke folder `backup/`.
+- Coba manual:
+
+```powershell
+.\backup-db.ps1
+Get-Content .\logs\backup.log -Tail 50
+```
+
+### Scheduled task tidak berjalan
+
+- Pastikan `register-tasks.ps1` dijalankan sebagai Administrator.
+- Cek status:
+
+```powershell
+Get-ScheduledTask -TaskName "Geomin *" | Format-Table TaskName, State
+```
+
+- Cek log di folder `logs/`.
+- Jalankan script manual untuk memastikan tidak ada error:
+
+```powershell
+.\run-backend.ps1
+.\run-etl.ps1
+```
+
 ### `python` tidak dikenali
 
 - Install Python dan centang **Add Python to PATH**.
@@ -334,3 +490,7 @@ py script\main_pipeline.py
 - Jangan commit `backend/.env`, `frontend/.env.local`, atau file backup database.
 - File backup `geomin_20261204.bak` dibagikan terpisah, bukan lewat GitHub.
 - Folder `raw/` berisi data lapangan; bagikan hanya ke pihak yang berwenang.
+- Ganti `JWT_SECRET` dan password default sebelum produksi.
+- Batasi proyek user lewat menu **Users** jika data tidak boleh dilihat semua orang.
+- Audit log berguna untuk menelusuri siapa melakukan upload, ETL, atau perubahan user.
+- Power BI tetap disembunyikan sampai benar-benar dikonfigurasi.

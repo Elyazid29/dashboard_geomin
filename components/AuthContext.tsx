@@ -8,6 +8,7 @@ export interface User {
   username: string;
   fullName: string;
   role: 'Admin' | 'User';
+  allowedProjects?: string[] | null;
 }
 
 interface AuthContextType {
@@ -16,11 +17,14 @@ interface AuthContextType {
   loading: boolean;
   login: (username: string, password: string) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
+  refreshUser: () => Promise<void>;
   isAdmin: boolean;
   isUser: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 // useLayoutEffect hanya di client; mencegah kedipan Navbar tanpa tombol Input Data.
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -31,11 +35,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const router = useRouter();
 
+  const storeUser = (nextUser: User) => {
+    setUser(nextUser);
+    localStorage.setItem('geomin_user', JSON.stringify(nextUser));
+  };
+
+  const clearSession = () => {
+    setUser(null);
+    setToken(null);
+    localStorage.removeItem('geomin_token');
+    localStorage.removeItem('geomin_user');
+  };
+
+  const refreshUser = async () => {
+    const activeToken = token || localStorage.getItem('geomin_token');
+    if (!activeToken) return;
+    try {
+      const res = await axios.get(`${API_BASE}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${activeToken}` }
+      });
+      if (res.data.success && res.data.user) {
+        storeUser(res.data.user);
+      }
+    } catch (err: any) {
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        clearSession();
+        router.push('/login');
+      }
+    }
+  };
+
   useIsomorphicLayoutEffect(() => {
     // Restore session dari localStorage sebelum browser paint,
     // supaya Navbar tidak sempat render tanpa tombol Input Data.
+    let savedToken: string | null = null;
     try {
-      const savedToken = localStorage.getItem('geomin_token');
+      savedToken = localStorage.getItem('geomin_token');
       const savedUser = localStorage.getItem('geomin_user');
       if (savedToken && savedUser) {
         setToken(savedToken);
@@ -46,11 +82,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
+    if (savedToken) {
+      // Sinkronkan role, status aktif, dan hak akses proyek dari server.
+      refreshUser();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const login = async (username: string, password: string) => {
     try {
-      const res = await axios.post(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/auth/login`, {
+      const res = await axios.post(`${API_BASE}/api/auth/login`, {
         username,
         password
       });
@@ -71,10 +112,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem('geomin_token');
-    localStorage.removeItem('geomin_user');
+    clearSession();
     router.push('/login');
   };
 
@@ -83,7 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isUser = role === 'User' || isAdmin;
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, isAdmin, isUser }}>
+    <AuthContext.Provider value={{ user, token, loading, login, logout, refreshUser, isAdmin, isUser }}>
       {children}
     </AuthContext.Provider>
   );
