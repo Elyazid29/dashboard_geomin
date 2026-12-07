@@ -9,13 +9,13 @@ Dijalankan otomatis dari main_pipeline.py, atau manual:
 """
 import os
 import sys
+import glob
 import datetime
 import pandas as pd
 import pyodbc
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 RAW_DIR = os.environ.get('RAW_FOLDER', os.path.abspath(os.path.join(SCRIPT_DIR, "..", "raw")))
-BAUXITE_CSV = os.path.join(RAW_DIR, "Data Compiled Bx_BEI_2026_Project.csv")
 DB_SERVER = os.environ.get('DB_SERVER', r'localhost\SQLEXPRESS')
 DB_DATABASE = os.environ.get('DB_DATABASE', 'geomin')
 
@@ -68,32 +68,75 @@ def backfill_nikel(cursor):
     return cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
 
 
+def find_bauxite_source():
+    """Cari file kompilasi Bauksit terbaru (CSV/XLSX), abaikan file QAQC."""
+    patterns = ('*ompiled*.xlsx', '*ompiled*.xls', '*ompiled*.csv',
+                'Data Compiled Bx*.csv', 'Data Compiled Bx*.xlsx')
+    candidates = []
+    for pattern in patterns:
+        candidates.extend(glob.glob(os.path.join(RAW_DIR, pattern)))
+    candidates = [
+        f for f in candidates
+        if not os.path.basename(f).startswith('~$')
+        and 'qaqc' not in os.path.basename(f).lower()
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=os.path.getmtime)
+
+
+def read_bauxite_source(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.csv':
+        try:
+            return pd.read_csv(path, low_memory=False)
+        except UnicodeDecodeError:
+            return pd.read_csv(path, encoding='latin1', low_memory=False)
+    return pd.read_excel(path)
+
+
 def backfill_bauksit(cursor):
-    if not os.path.exists(BAUXITE_CSV):
-        print(f'   [Lewati] File Bauksit tidak ditemukan: {BAUXITE_CSV}')
+    source = find_bauxite_source()
+    if not source:
+        print(f'   [Lewati] File kompilasi Bauksit tidak ditemukan di: {RAW_DIR}')
         return 0
-    df = pd.read_csv(BAUXITE_CSV, encoding='latin1', low_memory=False)
+    print(f'   Sumber tanggal Bauksit: {os.path.basename(source)}')
+
+    df = read_bauxite_source(source)
     df.columns = [str(c).strip().replace('\ufeff', '') for c in df.columns]
-    if 'HOLEID' not in df.columns or 'DATE_START' not in df.columns:
-        print('   [Lewati] Kolom HOLEID / DATE_START tidak ada di CSV Bauksit.')
+    col_map = {str(c).upper(): c for c in df.columns}
+
+    bhid_col = col_map.get('HOLEID_FIN') or col_map.get('HOLEID') or col_map.get('BHID')
+    alt_bhid_col = col_map.get('HOLEID') or col_map.get('BHID')
+    date_col = col_map.get('DATE_START') or col_map.get('TANGGALMULAI') or col_map.get('START_DATE')
+    end_col = col_map.get('DATE_END') or col_map.get('TANGGALSELESAI') or col_map.get('END_DATE')
+
+    if not bhid_col or not date_col:
+        print('   [Lewati] Kolom BHID / DATE_START tidak ada di file Bauksit.')
         return 0
 
-    df['_mulai'] = pd.to_datetime(df['DATE_START'], dayfirst=True, errors='coerce')
-    df['_selesai'] = pd.to_datetime(
-        df['DATE_END'] if 'DATE_END' in df.columns else df['DATE_START'],
-        dayfirst=True, errors='coerce',
-    )
+    bhid = df[bhid_col].astype(str).str.strip()
+    if alt_bhid_col and alt_bhid_col != bhid_col:
+        alt = df[alt_bhid_col].astype(str).str.strip()
+        bhid = bhid.where(~bhid.isin(['', 'nan', 'None']), alt)
+
+    df['_bhid'] = bhid
+    df['_mulai'] = pd.to_datetime(df[date_col], dayfirst=True, errors='coerce')
+    df['_selesai'] = pd.to_datetime(df[end_col], dayfirst=True, errors='coerce') if end_col else df['_mulai']
+
     df = df.dropna(subset=['_mulai'])
-    grouped = df.groupby(df['HOLEID'].astype(str).str.strip()).agg(
+    df = df[~df['_bhid'].isin(['', 'nan', 'None'])]
+    if df.empty:
+        return 0
+
+    grouped = df.groupby('_bhid').agg(
         mulai=('_mulai', 'min'), selesai=('_selesai', 'max')
     ).reset_index()
 
     rows = [
-        (r['mulai'].date(), (r['selesai'].date() if pd.notna(r['selesai']) else None), r['HOLEID'])
+        (r['mulai'].date(), (r['selesai'].date() if pd.notna(r['selesai']) else None), r['_bhid'])
         for _, r in grouped.iterrows()
     ]
-    if not rows:
-        return 0
     cursor.executemany("""
         UPDATE dbo.Dim_Header_Bauksit
         SET TanggalMulai = ?, TanggalSelesai = ?

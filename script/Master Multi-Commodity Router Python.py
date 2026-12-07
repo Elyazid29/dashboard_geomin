@@ -17,7 +17,8 @@ DB_CONFIG = {
 
 transformer_51s = Transformer.from_crs("EPSG:32751", "EPSG:4326", always_xy=True) # Nikel Pomalaa & Konut (Sultra Zone 51S)
 transformer_52n = Transformer.from_crs("EPSG:32652", "EPSG:4326", always_xy=True) # Nikel Maluku Utara (Zone 52N)
-transformer_49n = Transformer.from_crs("EPSG:32649", "EPSG:4326", always_xy=True) # Bauksit Menjalin Landak (Zone 49N)
+transformer_49n = Transformer.from_crs("EPSG:32649", "EPSG:4326", always_xy=True) # Bauksit lama (Zone 49N, false northing kecil)
+transformer_49s = Transformer.from_crs("EPSG:32749", "EPSG:4326", always_xy=True) # Bauksit Tayan/Mempawah (Zone 49S, northing ~10 juta)
 
 
 def get_sql_connection():
@@ -366,7 +367,12 @@ def process_bauksit(df_all, cursor, conn):
             x_c = float(row['X_UTM']) if pd.notna(row.get('X_UTM')) else 0.0
             y_c = float(row['Y_UTM']) if pd.notna(row.get('Y_UTM')) else 0.0
             if x_c > 0 and y_c > 0:
-                lon_bx, lat_bx = transformer_49n.transform(x_c - 800.0, y_c + 7800.0)
+                if y_c > 1000000.0:
+                    # UTM 49S: Y memakai false northing 10.000.000 (Tayan/Mempawah).
+                    lon_bx, lat_bx = transformer_49s.transform(x_c, y_c)
+                else:
+                    # Data Bauksit lama (49N) memakai kalibrasi -800 m / +7800 m.
+                    lon_bx, lat_bx = transformer_49n.transform(x_c - 800.0, y_c + 7800.0)
                 df_all.at[idx, 'Latitude'] = float(lat_bx)
                 df_all.at[idx, 'Longitude'] = float(lon_bx)
         except Exception:
@@ -426,8 +432,11 @@ def process_bauksit(df_all, cursor, conn):
                     y_c = float(row[y_bx_col])
                     z_c = float(row[z_bx_col]) if z_bx_col and pd.notna(row[z_bx_col]) else 0.0
                     tot_d = float(row[depth_bx_col]) if depth_bx_col and pd.notna(row[depth_bx_col]) else 0.0
-                    # Terapkan konversi UTM Zone 49N dengan pergeseran kalibrasi (-800m X, +7800m Y) ke dalam IUP Menjalin
-                    lon_bx, lat_bx = transformer_49n.transform(x_c - 800.0, y_c + 7800.0)
+                    # Terapkan konversi UTM (49S untuk data baru, 49N untuk data lama).
+                    if y_c > 1000000.0:
+                        lon_bx, lat_bx = transformer_49s.transform(x_c, y_c)
+                    else:
+                        lon_bx, lat_bx = transformer_49n.transform(x_c - 800.0, y_c + 7800.0)
                     bx_headers[b_id] = {
                         'PROJECT': 'BEI',
                         'Komoditas': 'Bauksit',
@@ -474,7 +483,7 @@ def run_master_pipeline(only=None):
     print("🚀 MEMULAI MASTER MULTI-COMMODITY ETL ROUTER (FULL SCHEMA MATCH)...")
     
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    raw_folder = os.path.abspath(os.path.join(script_dir, "..", "raw"))
+    raw_folder = os.path.abspath(os.environ.get('RAW_FOLDER') or os.path.join(script_dir, "..", "raw"))
 
     supported_files = glob.glob(os.path.join(raw_folder, "*.csv")) + \
                       glob.glob(os.path.join(raw_folder, "*.xlsx")) + \

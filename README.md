@@ -305,6 +305,22 @@ $env:RAW_FOLDER = "C:\path\dashboard_geomin\raw"
 python script\main_pipeline.py
 ```
 
+### Data per komoditas
+
+- Simpan sumber di subfolder `raw/nikel`, `raw/bauksit`, atau `raw/emas`.
+- Nikel:
+  ```powershell
+  $env:RAW_FOLDER = "C:\magang\dashboard\raw\nikel"
+  python script\main_pipeline.py
+  ```
+- Bauksit (router multi-komoditas, hanya file `Compiled`):
+  ```powershell
+  $env:RAW_FOLDER = "C:\magang\dashboard\raw\bauksit"
+  python "script\Master Multi-Commodity Router Python.py" Compiled
+  ```
+- Emas: file `GAB_IR_*` sudah terdeteksi, tetapi tabel Fact/Dim Emas belum ada di database, jadi belum diproses.
+- Setelah Bauksit, jalankan `python script\migrate_dates.py` dengan `RAW_FOLDER` yang sama agar tanggal bor dan view ikut terisi.
+
 ## Cara Membaca Dashboard
 
 - **Gauge** — progress meter dan jumlah titik bor terhadap target RKAB.
