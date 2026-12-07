@@ -54,10 +54,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await axios.get(`${API_BASE}/api/auth/me`, {
         headers: { Authorization: `Bearer ${activeToken}` }
       });
+      // Jangan timpa sesi baru jika user login saat refresh lama masih berjalan.
+      if (localStorage.getItem('geomin_token') !== activeToken) return;
       if (res.data.success && res.data.user) {
         storeUser(res.data.user);
       }
     } catch (err: any) {
+      // Abaikan respons lama. Sesi yang sedang dipakai mungkin sudah token baru.
+      if (localStorage.getItem('geomin_token') !== activeToken) return;
       const status = err.response?.status;
       if (status === 401 || status === 403) {
         clearSession();

@@ -13,7 +13,10 @@ const sql = require('msnodesqlv8');
 const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'change_me_in_production';
-const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://localhost:3000';
+const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGIN || 'http://localhost:3000')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 15000);
 const POWERBI_ENABLED = String(process.env.POWERBI_ENABLED || '').toLowerCase() === 'true'
     && Boolean(process.env.POWERBI_EMBED_URL);
@@ -85,7 +88,7 @@ const isoDate = (value) => {
 app.use(cors({
     origin: (origin, callback) => {
         // Izinkan request tanpa Origin (health check/server-side) dan origin frontend resmi saja.
-        if (!origin || origin === ALLOWED_ORIGIN) return callback(null, true);
+        if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
         return callback(null, false);
     },
     credentials: true

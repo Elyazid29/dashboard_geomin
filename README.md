@@ -442,6 +442,17 @@ sqlcmd -S ".\SQLEXPRESS" -E -d geomin -Q "SELECT 1;"
 - Cek `frontend/.env.local`: `NEXT_PUBLIC_API_URL=http://localhost:5000`.
 - Setelah mengubah `.env.local`, jalankan ulang `npm run build` lalu `npm start`.
 
+### Login stuck atau halaman blank setelah `npm run build`
+
+- Jangan menjalankan `npm run build` saat `npm start` masih hidup. Chunk lama ikut terhapus, browser memuat JS 404, dan tombol login tidak merespons.
+- Hentikan frontend dulu (`Ctrl+C` atau `.\stop.ps1`), lalu build dan start ulang:
+```powershell
+cd frontend
+npm run build
+npm start
+```
+- Setelah rebuild, lakukan hard refresh browser (`Ctrl+F5`).
+
 ### Data tidak berubah setelah ETL
 
 - Cek log ETL di halaman Input Data.
