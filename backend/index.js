@@ -17,6 +17,28 @@ const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGIN || 'http://localhost:3000')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+
+// Izinkan juga akses lokal lewat 127.0.0.1, ::1, atau IP LAN (mis. 192.168.x.x)
+// supaya membuka web dari alamat Network tidak diblokir CORS.
+const isPrivateHost = (host) => {
+    if (!host) return false;
+    if (['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)) return true;
+    if (/^10\./.test(host)) return true;
+    if (/^192\.168\./.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+    return false;
+};
+
+const isAllowedOrigin = (origin) => {
+    if (!origin) return true;
+    if (ALLOWED_ORIGINS.includes(origin)) return true;
+    try {
+        const u = new URL(origin);
+        return u.protocol === 'http:' && isPrivateHost(u.hostname);
+    } catch {
+        return false;
+    }
+};
 const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 15000);
 const POWERBI_ENABLED = String(process.env.POWERBI_ENABLED || '').toLowerCase() === 'true'
     && Boolean(process.env.POWERBI_EMBED_URL);
@@ -87,8 +109,8 @@ const isoDate = (value) => {
 
 app.use(cors({
     origin: (origin, callback) => {
-        // Izinkan request tanpa Origin (health check/server-side) dan origin frontend resmi saja.
-        if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
+        // Izinkan request tanpa Origin (health check/server-side), origin resmi, dan host lokal.
+        if (isAllowedOrigin(origin)) return callback(null, true);
         return callback(null, false);
     },
     credentials: true
