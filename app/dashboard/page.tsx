@@ -171,10 +171,12 @@ export default function DashboardPage() {
   }, [selectedProject, minGrade, maxGrade, oreZone, dateFrom, dateTo, authHeaders]);
 
   useEffect(() => {
-    if (!authLoading && !user) {
-      router.push('/login');
-    }
-  }, [authLoading, user, router]);
+    if (authLoading || user) return;
+    // Jangan tendang ke /login saat token masih ada; kadang state user
+    // belum sempat terpasang tepat setelah login.
+    const hasToken = Boolean(token || (typeof window !== 'undefined' && localStorage.getItem('geomin_token')));
+    if (!hasToken) router.replace('/login');
+  }, [authLoading, user, token, router]);
 
   useEffect(() => {
     if (!authHeaders) return;

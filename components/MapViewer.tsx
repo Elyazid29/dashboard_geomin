@@ -90,8 +90,10 @@ export default function MapViewer({
   useEffect(() => {
     const fetchIup = async () => {
       try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('geomin_token') : null;
         const res = await axios.get(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/iup-geojson`
+          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/iup-geojson`,
+          token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
         );
         if (res.data.success && res.data.data) {
           setIupData(res.data.data);

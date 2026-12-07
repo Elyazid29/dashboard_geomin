@@ -1,5 +1,5 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/components/AuthContext';
 import {
@@ -19,8 +19,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const { login, user } = useAuth();
   const router = useRouter();
+
+  // Baru pindah setelah state user benar-benar tersimpan, supaya tidak
+  // terpantul balik ke /login karena guard dashboard membaca user masih null.
+  useEffect(() => {
+    if (user) router.replace('/dashboard');
+  }, [user, router]);
 
   const handleLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -176,6 +182,7 @@ export default function LoginPage() {
             <Database size={12} className="text-emerald-400" />
             <span>Koneksi database: <strong>geomin</strong></span>
           </p>
+          <p className="mt-1 text-[10px] text-slate-500">build 2026-12-07</p>
         </div>
       </div>
     </div>

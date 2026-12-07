@@ -117,6 +117,17 @@ app.use(cors({
 }));
 app.use(express.json());
 
+// Log request ringan untuk diagnosa login/UI. Tidak mencatat token/password.
+app.use((req, res, next) => {
+    const started = Date.now();
+    res.on('finish', () => {
+        const ua = String(req.headers['user-agent'] || '-').slice(0, 90);
+        const line = `${new Date().toISOString()} ${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - started}ms origin=${req.headers.origin || '-'} auth=${req.headers.authorization ? 'yes' : 'no'} ua=${ua}\n`;
+        fs.appendFile(path.join(LOGS_DIR, 'requests.log'), line, () => {});
+    });
+    next();
+});
+
 // Cache ringan untuk endpoint dashboard yang query SQL-nya berat.
 // TTL pendek: navigator bolak-balik langsung cepat, tapi ETL/manual entry
 // langsung membatalkan cache supaya data tidak basi.
