@@ -19,6 +19,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [debug, setDebug] = useState('');
   const { login, user } = useAuth();
   const router = useRouter();
 
@@ -39,8 +40,22 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const result = await login(username, password);
+      setDebug(`hasil login: success=${String(result.success)} msg=${result.message || ''}`);
       if (result.success) {
-        router.push('/dashboard');
+        const stored = typeof window !== 'undefined'
+          ? (localStorage.getItem('geomin_token') || document.cookie.includes('geomin_token='))
+          : false;
+        setDebug(`login sukses, token tersimpan=${String(!!stored)}, mengalihkan...`);
+        if (!stored) {
+          setError('Login berhasil tapi token tidak tersimpan di browser. Coba nonaktifkan mode private/extension, lalu ulangi.');
+          setLoading(false);
+          return;
+        }
+        setError('');
+        window.location.href = '/dashboard';
+        setTimeout(() => { window.location.replace('/dashboard'); }, 300);
+        setTimeout(() => { window.location.assign('/dashboard'); }, 800);
+        return;
       } else {
         setError(result.message || 'Login gagal.');
       }
@@ -86,6 +101,7 @@ export default function LoginPage() {
               <span>{error}</span>
             </div>
           )}
+          <div id="login-debug" className="mb-3 text-center text-xs font-semibold text-emerald-700">{debug}</div>
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
@@ -182,7 +198,7 @@ export default function LoginPage() {
             <Database size={12} className="text-emerald-400" />
             <span>Koneksi database: <strong>geomin</strong></span>
           </p>
-          <p className="mt-1 text-[10px] text-slate-500">build 2026-12-07</p>
+          <p className="mt-1 text-[10px] text-slate-500">build 2026-12-07 rev6</p>
         </div>
       </div>
     </div>

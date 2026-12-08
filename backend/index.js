@@ -1,4 +1,4 @@
-require('dotenv').config();
+﻿require('dotenv').config();
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -39,7 +39,7 @@ const isAllowedOrigin = (origin) => {
         return false;
     }
 };
-const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 15000);
+const QUERY_TIMEOUT_MS = Number(process.env.QUERY_TIMEOUT_MS || 60000);
 const POWERBI_ENABLED = String(process.env.POWERBI_ENABLED || '').toLowerCase() === 'true'
     && Boolean(process.env.POWERBI_EMBED_URL);
 const LOGS_DIR = path.resolve(__dirname, '..', 'logs');
@@ -49,24 +49,47 @@ const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
 
-function loginRateLimit(req, res, next) {
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
+function loginKey(req) {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    return username ? `${ip}:${username}` : ip;
+}
+
+function getLoginRecord(req) {
+    const key = loginKey(req);
     const now = Date.now();
     const rec = loginAttempts.get(key) || { count: 0, resetAt: now + LOGIN_WINDOW_MS };
     if (now > rec.resetAt) {
         rec.count = 0;
         rec.resetAt = now + LOGIN_WINDOW_MS;
     }
-    rec.count += 1;
+    return { key, rec, now };
+}
+
+// Hanya memeriksa kuota. Penambahan hitungan dilakukan saat login GAGAL,
+// supaya login yang berhasil tidak pernah menghabiskan kuota.
+function loginRateLimit(req, res, next) {
+    const { key, rec, now } = getLoginRecord(req);
     loginAttempts.set(key, rec);
-    if (rec.count > LOGIN_MAX_ATTEMPTS) {
-        const retry = Math.ceil((rec.resetAt - now) / 1000);
+    if (rec.count >= LOGIN_MAX_ATTEMPTS) {
+        const retry = Math.max(1, Math.ceil((rec.resetAt - now) / 1000));
+        res.set('Retry-After', String(retry));
         return res.status(429).json({
             success: false,
             message: `Terlalu banyak percobaan login. Coba lagi dalam ${retry} detik.`
         });
     }
     next();
+}
+
+function noteLoginFailure(req) {
+    const { key, rec } = getLoginRecord(req);
+    rec.count += 1;
+    loginAttempts.set(key, rec);
+}
+
+function resetLoginFailures(req) {
+    loginAttempts.delete(loginKey(req));
 }
 
 // Batas wilayah kerja IUP Antam (Kalimantan, Sulawesi, Maluku Utara) untuk validasi koordinat.
@@ -119,6 +142,11 @@ app.use(express.json());
 
 // Log request ringan untuk diagnosa login/UI. Tidak mencatat token/password.
 app.use((req, res, next) => {
+    if (req.path.startsWith('/api/')) {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+        res.set('Pragma', 'no-cache');
+        res.set('Expires', '0');
+    }
     const started = Date.now();
     res.on('finish', () => {
         const ua = String(req.headers['user-agent'] || '-').slice(0, 90);
@@ -264,13 +292,13 @@ async function connectWithRetry() {
             candidates = getConnectionCandidates();
         } catch (error) {
             lastConnectionError = error;
-            console.error(`❌ Gagal memeriksa driver ODBC: ${error.message}`);
+            console.error(`âŒ Gagal memeriksa driver ODBC: ${error.message}`);
             return;
         }
 
         if (candidates.length === 0) {
             lastConnectionError = new Error('Tidak ada ODBC Driver 17/18 atau SQL Server yang terdaftar.');
-            console.error(`❌ ${lastConnectionError.message}`);
+            console.error(`âŒ ${lastConnectionError.message}`);
             return;
         }
 
@@ -278,13 +306,13 @@ async function connectWithRetry() {
             try {
                 activeConnection = await sql.promises.open(connectionString);
                 lastConnectionError = null;
-                console.log(`✅ Terhubung ke database ${DATABASE} via Windows Authentication.`);
+                console.log(`âœ… Terhubung ke database ${DATABASE} via Windows Authentication.`);
                 return;
             } catch (error) {
                 lastConnectionError = error;
             }
         }
-        console.error('❌ Semua driver ODBC gagal terhubung ke SQL Server.');
+        console.error('âŒ Semua driver ODBC gagal terhubung ke SQL Server.');
     })();
 
     try {
@@ -347,9 +375,9 @@ async function ensureRoleModel() {
             await runQuery(`UPDATE dbo.Users SET PasswordHash = ? WHERE UserID = ?`, [hashed, row.UserID]);
         }
 
-        console.log('✅ Model keamanan siap: role, hash password, proyek, audit log.');
+        console.log('âœ… Model keamanan siap: role, hash password, proyek, audit log.');
     } catch (err) {
-        console.error('⚠️ Auto-migrasi keamanan gagal:', err.message);
+        console.error('âš ï¸ Auto-migrasi keamanan gagal:', err.message);
     }
 }
 ensureRoleModel();
@@ -401,6 +429,7 @@ function authenticateToken(req, res, next) {
 
     jwt.verify(token, JWT_SECRET, (err, user) => {
         if (err) {
+            console.warn('[AUTH] jwt.verify gagal:', err.message, '| tokenLen=', (token||'').length, '| prefix=', (token||'').slice(0,20));
             return res.status(403).json({ success: false, message: 'Sesi berakhir atau token tidak valid.' });
         }
         req.user = user;
@@ -497,6 +526,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
         const result = await runQuery(`SELECT * FROM dbo.Users WHERE Username = ?`, [username.trim()]);
         const users = result.first || [];
         if (users.length === 0) {
+            noteLoginFailure(req);
             return res.status(401).json({ success: false, message: 'Username atau password salah.' });
         }
 
@@ -515,9 +545,13 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
         }
 
         if (!isMatch) {
+            noteLoginFailure(req);
             await writeAudit(req, 'LOGIN_FAILED', `Password salah untuk: ${user.Username}`);
             return res.status(401).json({ success: false, message: 'Username atau password salah.' });
         }
+
+        // Login berhasil: bersihkan kuota gagal untuk IP+username ini.
+        resetLoginFailures(req);
 
         if (!String(user.PasswordHash || '').startsWith('$2')) {
             const hashed = await bcrypt.hash(password, 10);
@@ -551,7 +585,11 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
 
 // GET /api/auth/me
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
     try {
+        console.log('[AUTH] /api/auth/me ok user=', req.user?.username, 'id=', req.user?.userId);
         const result = await runQuery(
             `SELECT UserID, Username, FullName, Role, AllowedProjects, IsActive FROM dbo.Users WHERE UserID = ?`,
             [req.user.userId]
@@ -780,7 +818,7 @@ app.post('/api/upload', authenticateToken, requireRole('Admin', 'User'), upload.
 
     // Jalankan pipeline ETL otomatis jika diminta
     const scriptPath = path.resolve(__dirname, '..', 'script', 'main_pipeline.py');
-    console.log(`🚀 [Auto-ETL] Mengeksekusi pipeline setelah upload '${req.file.originalname}': ${scriptPath}`);
+    console.log(`ðŸš€ [Auto-ETL] Mengeksekusi pipeline setelah upload '${req.file.originalname}': ${scriptPath}`);
 
     const processInstance = spawn('python', [scriptPath], {
         cwd: path.dirname(scriptPath)
@@ -905,7 +943,7 @@ app.post('/api/manual-entry', authenticateToken, requireRole('Admin', 'User'), a
 // POST /api/sync-etl (Admin & User)
 app.post('/api/sync-etl', authenticateToken, requireRole('Admin', 'User'), (req, res) => {
     const scriptPath = path.resolve(__dirname, '..', 'script', 'main_pipeline.py');
-    console.log(`🚀 Menjalankan Pipeline ETL: ${scriptPath}`);
+    console.log(`ðŸš€ Menjalankan Pipeline ETL: ${scriptPath}`);
     writeAudit(req, 'ETL_START', 'Menjalankan master pipeline ETL manual.');
 
     const processInstance = spawn('python', [scriptPath], {
@@ -1160,7 +1198,7 @@ app.get('/api/resume-dashboard', authenticateToken, async (req, res) => {
                     COUNT(DISTINCT BHID) AS Total_Realisasi_Titik,
                     ROUND(SUM(Total_Depth), 2) AS Total_Realisasi_Meter
                 FROM dbo.vw_Unified_Map_Geomin m
-                WHERE Flag_RKAB = 1 AND Tahun = 2026
+                WHERE Flag_RKAB = 1
         `;
         resumeQuery += projectScopeSql('m', req.user, params);
         resumeQuery += dateWhere('m', from, to, params);
@@ -1201,14 +1239,17 @@ app.get('/api/resume-dashboard', authenticateToken, async (req, res) => {
         const totalProgressMeterPct = totalTargetMeter > 0 ? Math.round((totalActualMeter / totalTargetMeter) * 10000) / 100 : 0;
         const totalProgressPointsPct = totalTargetPoints > 0 ? Math.round((totalActualPoints / totalTargetPoints) * 10000) / 100 : 0;
 
-        // Breakdown Komoditas (Nikel vs Bauksit)
+        // Breakdown Komoditas (Nikel, Bauksit, Emas)
         const commodityMap = {
             'Nikel': { commodity: 'Nikel', actualMeter: 0, targetMeter: 0, actualPoints: 0, targetPoints: 0, color: '#0284c7' },
-            'Bauksit': { commodity: 'Bauksit', actualMeter: 0, targetMeter: 0, actualPoints: 0, targetPoints: 0, color: '#ea580c' }
+            'Bauksit': { commodity: 'Bauksit', actualMeter: 0, targetMeter: 0, actualPoints: 0, targetPoints: 0, color: '#ea580c' },
+            'Emas': { commodity: 'Emas', actualMeter: 0, targetMeter: 0, actualPoints: 0, targetPoints: 0, color: '#eab308' }
         };
 
         allRows.forEach(r => {
-            const kom = (r.Komoditas || 'Nikel').toLowerCase().includes('bauk') ? 'Bauksit' : 'Nikel';
+            const rawKom = String(r.Komoditas || 'Nikel').toLowerCase();
+            const kom = rawKom.includes('bauk') ? 'Bauksit' : rawKom.includes('emas') || rawKom.includes('gold') ? 'Emas' : 'Nikel';
+            if (!commodityMap[kom]) commodityMap[kom] = { commodity: kom, actualMeter: 0, targetMeter: 0, actualPoints: 0, targetPoints: 0, color: '#64748b' };
             commodityMap[kom].actualMeter += Number(r.Total_Realisasi_Meter) || 0;
             commodityMap[kom].targetMeter += Number(r.Target_Meter_Bor) || 0;
             commodityMap[kom].actualPoints += Number(r.Total_Realisasi_Titik) || 0;
@@ -1281,9 +1322,36 @@ app.get('/api/resume-dashboard', authenticateToken, async (req, res) => {
         const meta = projectMeta[targetProj] || { name: `Proyek ${targetProj}`, commodity: 'Umum' };
 
         if (!pRow) {
-            return res.status(404).json({
-                success: false,
-                message: `Proyek '${project}' tidak ditemukan di tabel target.`
+            // Proyek ada di data eksplorasi tapi belum punya target RKAB.
+            const actualRow = allRows.find(r => String(r.PROJECT || '').trim().toUpperCase() === targetProj);
+            const actualMeter = 0;
+            const actualPoints = 0;
+            // fallback: hitung realisasi langsung dari peta
+            let realMeter = 0, realPoints = 0, realKom = meta.commodity || 'Umum';
+            try {
+                const q = await runQuery(`
+                    SELECT TOP 1 MAX(Komoditas) AS Komoditas, COUNT(DISTINCT BHID) AS Titik, ROUND(SUM(Total_Depth),2) AS Meter
+                    FROM dbo.vw_Unified_Map_Geomin WHERE UPPER(PROJECT)=?`, [targetProj]);
+                const rr = (q.first || [])[0];
+                if (rr) { realPoints = Number(rr.Titik)||0; realMeter = Number(rr.Meter)||0; realKom = rr.Komoditas || realKom; }
+            } catch (_) {}
+            return res.json({
+                success: true,
+                project: targetProj,
+                projectName: meta.name,
+                data: {
+                    Tahun: 2026,
+                    PROJECT: targetProj,
+                    Komoditas: realKom,
+                    Total_Realisasi_Meter: realMeter,
+                    Total_Realisasi_Titik: realPoints,
+                    Target_Meter_Bor: 0,
+                    Target_Jumlah_Titik: 0,
+                    Progress_Meter_Pct: 0,
+                    Progress_Titik_Pct: 0,
+                    projectName: meta.name
+                },
+                warning: `Proyek '${targetProj}' belum memiliki target RKAB.`
             });
         }
 
@@ -1562,7 +1630,7 @@ app.get('/api/map-data', authenticateToken, async (req, res) => {
             data
         });
     } catch (err) {
-        console.error(`❌ Query /api/map-data gagal: ${err.message}`);
+        console.error(`âŒ Query /api/map-data gagal: ${err.message}`);
         res.status(500).json({ success: false, message: 'Gagal mengambil data peta dari database.', error: 'INTERNAL_ERROR' });
     }
 });
@@ -1775,5 +1843,7 @@ app.post('/api/backup-db', authenticateToken, requireRole('Admin'), async (req, 
 });
 
 app.listen(PORT, () => {
-    console.log(`🚀 Server Backend Enterprise berjalan di http://localhost:${PORT}`);
+    console.log(`ðŸš€ Server Backend Enterprise berjalan di http://localhost:${PORT}`);
 });
+
+

@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { PieChart, BarChart2, CheckCircle2, TrendingUp, Sparkles, Layers } from 'lucide-react';
+import { PieChart, BarChart2, CheckCircle2 } from 'lucide-react';
 
 export interface CommodityBreakdown {
   commodity: string;
@@ -40,6 +40,14 @@ interface ResumeBreakdownChartsProps {
   onSelectProject?: (code: string) => void;
 }
 
+function komMeta(name: string) {
+  const k = String(name || '').toLowerCase();
+  if (k.includes('nikel')) return { key: 'nikel', grad: 'url(#nikelGrad)', bar: 'bg-sky-500', text: 'text-sky-700', dot: 'bg-sky-500 shadow-sky-500/30', hover: 'border-sky-300 bg-sky-50/70 shadow-xs' };
+  if (k.includes('bauk')) return { key: 'bauksit', grad: 'url(#bauksitGrad)', bar: 'bg-orange-500', text: 'text-orange-700', dot: 'bg-orange-500 shadow-orange-500/30', hover: 'border-orange-300 bg-orange-50/70 shadow-xs' };
+  if (k.includes('emas') || k.includes('gold')) return { key: 'emas', grad: 'url(#emasGrad)', bar: 'bg-yellow-500', text: 'text-yellow-700', dot: 'bg-yellow-500 shadow-yellow-500/30', hover: 'border-yellow-300 bg-yellow-50/70 shadow-xs' };
+  return { key: 'other', grad: 'url(#otherGrad)', bar: 'bg-slate-500', text: 'text-slate-700', dot: 'bg-slate-500', hover: 'border-slate-300 bg-slate-50/70 shadow-xs' };
+}
+
 export default function ResumeBreakdownCharts({
   breakdown,
   selectedProject,
@@ -56,32 +64,26 @@ export default function ResumeBreakdownCharts({
   }
 
   const { byCommodity = [], byProject = [] } = breakdown;
-
-  // Donut SVG Parameters
   const size = 150;
   const strokeWidth = 22;
   const center = size / 2;
   const radius = center - strokeWidth / 2 - 4;
   const circumference = 2 * Math.PI * radius;
 
-  // Calculate SVG stroke dashes for Nikel vs Bauksit
   let accumulatedAngle = 0;
   const slices = byCommodity.map((item) => {
     const strokeDasharray = `${(item.sharePct / 100) * circumference} ${circumference}`;
     const strokeDashoffset = -accumulatedAngle;
     accumulatedAngle += (item.sharePct / 100) * circumference;
-    return {
-      ...item,
-      strokeDasharray,
-      strokeDashoffset
-    };
+    return { ...item, strokeDasharray, strokeDashoffset };
   });
 
   const totalAllActualMeter = byCommodity.reduce((sum, c) => sum + c.actualMeter, 0);
+  const subtitle = byCommodity.map((c) => c.commodity).join(' vs ') || 'Belum ada data';
+  const jenisLabel = `${byCommodity.length} Jenis`;
 
   return (
     <div className="space-y-4">
-      {/* 1. Donut Chart (Breakdown Komoditas: Nikel vs Bauksit) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
           <div className="flex items-center gap-2">
@@ -92,7 +94,7 @@ export default function ResumeBreakdownCharts({
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
                 Proporsi Komoditas
               </h4>
-              <p className="text-[10px] text-slate-400">Realisasi Nikel vs Bauksit</p>
+              <p className="text-[10px] text-slate-400">Realisasi {subtitle}</p>
             </div>
           </div>
           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
@@ -101,7 +103,6 @@ export default function ResumeBreakdownCharts({
         </div>
 
         <div className="mt-3 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-          {/* Radial Donut SVG */}
           <div className="sm:col-span-5 flex justify-center relative">
             <svg width={size} height={size} className="overflow-visible transform -rotate-90">
               <defs>
@@ -113,21 +114,18 @@ export default function ResumeBreakdownCharts({
                   <stop offset="0%" stopColor="#fb923c" />
                   <stop offset="100%" stopColor="#ea580c" />
                 </linearGradient>
+                <linearGradient id="emasGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#fde047" />
+                  <stop offset="100%" stopColor="#ca8a04" />
+                </linearGradient>
+                <linearGradient id="otherGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#cbd5e1" />
+                  <stop offset="100%" stopColor="#64748b" />
+                </linearGradient>
               </defs>
-
-              {/* Background Track */}
-              <circle
-                cx={center}
-                cy={center}
-                r={radius}
-                fill="none"
-                stroke="#f1f5f9"
-                strokeWidth={strokeWidth}
-              />
-
-              {/* Slices */}
+              <circle cx={center} cy={center} r={radius} fill="none" stroke="#f1f5f9" strokeWidth={strokeWidth} />
               {slices.map((slice) => {
-                const isNikel = String(slice.commodity || '').toLowerCase().includes('nikel');
+                const meta = komMeta(slice.commodity);
                 const isHovered = hoveredCommodity === slice.commodity;
                 return (
                   <circle
@@ -136,7 +134,7 @@ export default function ResumeBreakdownCharts({
                     cy={center}
                     r={radius}
                     fill="none"
-                    stroke={isNikel ? 'url(#nikelGrad)' : 'url(#bauksitGrad)'}
+                    stroke={meta.grad}
                     strokeWidth={isHovered ? strokeWidth + 3 : strokeWidth}
                     strokeDasharray={slice.strokeDasharray}
                     strokeDashoffset={slice.strokeDashoffset}
@@ -148,8 +146,6 @@ export default function ResumeBreakdownCharts({
                 );
               })}
             </svg>
-
-            {/* Center Label inside Donut */}
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
               <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
                 {hoveredCommodity || 'Komoditas'}
@@ -157,15 +153,14 @@ export default function ResumeBreakdownCharts({
               <span className="text-sm font-black text-slate-800">
                 {hoveredCommodity
                   ? `${fmt(slices.find((s) => s.commodity === hoveredCommodity)?.sharePct || 0, 1)}%`
-                  : '2 Jenis'}
+                  : jenisLabel}
               </span>
             </div>
           </div>
 
-          {/* Interactive Legend & Details */}
           <div className="sm:col-span-7 space-y-2">
             {byCommodity.map((c) => {
-              const isNikel = String(c.commodity || '').toLowerCase().includes('nikel');
+              const meta = komMeta(c.commodity);
               const isHovered = hoveredCommodity === c.commodity;
               return (
                 <div
@@ -173,47 +168,30 @@ export default function ResumeBreakdownCharts({
                   onMouseEnter={() => setHoveredCommodity(c.commodity)}
                   onMouseLeave={() => setHoveredCommodity(null)}
                   className={`rounded-xl border p-2.5 transition-all ${
-                    isHovered
-                      ? isNikel
-                        ? 'border-sky-300 bg-sky-50/70 shadow-xs'
-                        : 'border-orange-300 bg-orange-50/70 shadow-xs'
-                      : 'border-slate-100 bg-slate-50/60 hover:bg-slate-50'
+                    isHovered ? meta.hover : 'border-slate-100 bg-slate-50/60 hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
-                      <span
-                        className={`size-2.5 rounded-full ${
-                          isNikel ? 'bg-sky-500 shadow-sky-500/30' : 'bg-orange-500 shadow-orange-500/30'
-                        }`}
-                      />
+                      <span className={`size-2.5 rounded-full ${meta.dot}`} />
                       <span className="text-xs font-bold text-slate-800">{c.commodity}</span>
                     </div>
-                    <span
-                      className={`text-xs font-black ${
-                        isNikel ? 'text-sky-700' : 'text-orange-700'
-                      }`}
-                    >
-                      {fmt(c.sharePct, 1)}%
-                    </span>
+                    <span className={`text-xs font-black ${meta.text}`}>{fmt(c.sharePct, 1)}%</span>
                   </div>
-
                   <div className="mt-1 flex items-baseline justify-between text-[11px] text-slate-500">
                     <span>
                       Realisasi: <strong className="text-slate-800 font-bold">{fmt(c.actualMeter, 1)} m</strong>
                     </span>
                     <span className="text-[10px] text-slate-400">
-                      Target: {fmt(c.targetMeter, 0)} m ({fmt(c.progressPct, 1)}%)
+                      {c.targetMeter > 0
+                        ? <>Target: {fmt(c.targetMeter, 0)} m ({fmt(c.progressPct, 1)}%)</>
+                        : <>Target: belum diset</>}
                     </span>
                   </div>
-
-                  {/* Micro Progress Bar */}
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                     <div
-                      className={`h-full rounded-full transition-all duration-700 ${
-                        isNikel ? 'bg-sky-500' : 'bg-orange-500'
-                      }`}
-                      style={{ width: `${Math.min(100, c.progressPct)}%` }}
+                      className={`h-full rounded-full transition-all duration-700 ${meta.bar}`}
+                      style={{ width: `${Math.min(100, c.targetMeter > 0 ? c.progressPct : c.sharePct)}%` }}
                     />
                   </div>
                 </div>
@@ -222,7 +200,6 @@ export default function ResumeBreakdownCharts({
           </div>
         </div>
       </div>
-
       {/* 2. Horizontal Bar Chart (Meter Bor per Proyek: KNT, PML, BEI, MLT) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
@@ -323,3 +300,4 @@ export default function ResumeBreakdownCharts({
     </div>
   );
 }
+

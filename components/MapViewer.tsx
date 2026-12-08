@@ -226,8 +226,10 @@ export default function MapViewer({
     if (activeColorMode === 'geology') {
       return GEOLOGY_ZONE_COLORS[hole.Ore_Zone] || '#10b981';
     }
-    const isNickel = hole.Komoditas?.toUpperCase() === 'NIKEL';
-    return isNickel ? '#0284c7' : '#ea580c';
+    const kom = (hole.Komoditas || '').toUpperCase();
+    if (kom === 'NIKEL') return '#0284c7';
+    if (kom === 'EMAS' || kom === 'GOLD') return '#eab308';
+    return '#ea580c';
   };
 
   return (
@@ -345,7 +347,9 @@ export default function MapViewer({
         {holes.map((hole, index) => {
           const lat = toCoord(hole.Latitude);
           const lng = toCoord(hole.Longitude);
-          const isNickel = hole.Komoditas?.toUpperCase() === 'NIKEL';
+          const kom = (hole.Komoditas || '').toUpperCase();
+          const isNickel = kom === 'NIKEL';
+          const isEmas = kom === 'EMAS' || kom === 'GOLD';
           const markerColor = getHoleColor(hole);
 
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
@@ -444,6 +448,8 @@ export default function MapViewer({
                         className={`flex items-center justify-between gap-2 px-3 py-2 ${
                           isNickel
                             ? 'bg-gradient-to-r from-sky-600 to-blue-600'
+                            : isEmas
+                            ? 'bg-gradient-to-r from-yellow-500 to-amber-500'
                             : 'bg-gradient-to-r from-orange-500 to-amber-600'
                         }`}
                       >
@@ -470,8 +476,8 @@ export default function MapViewer({
                           <span className="font-mono font-bold text-emerald-700">
                             {hole.Kadar_Utama === null || hole.Kadar_Utama === undefined
                               ? '—'
-                              : Number(hole.Kadar_Utama).toFixed(2)}%
-                            <span className="text-slate-400"> ({isNickel ? 'Ni' : 'Al2O3'})</span>
+                              : Number(hole.Kadar_Utama).toFixed(2)}{isEmas ? '' : '%'}
+                            <span className="text-slate-400"> ({isNickel ? 'Ni' : isEmas ? 'Au ppm' : 'Al2O3'})</span>
                           </span>
                         </div>
                         <div className="col-span-2 flex items-center justify-between border-t border-slate-100 pt-1.5">
@@ -515,6 +521,10 @@ export default function MapViewer({
             <div className="flex items-center gap-1.5">
               <span className="size-3 rounded-full bg-orange-600 border border-white shadow-xs" />
               <span className="text-slate-600 font-medium">Bauksit (Bx)</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="size-3 rounded-full bg-yellow-500 border border-white shadow-xs" />
+              <span className="text-slate-600 font-medium">Emas (Au)</span>
             </div>
           </>
         ) : (

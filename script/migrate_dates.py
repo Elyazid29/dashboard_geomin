@@ -297,10 +297,12 @@ def main():
         conn.commit()
         print(f'3. Backfill Bauksit dari CSV: {n_bx} header diperbarui.')
 
-        cursor.execute(VIEW_MAP)
-        cursor.execute(VIEW_QC)
+        # SKIP recreate view: view di DB sudah mencakup Emas.
+        # Jangan timpa VIEW_MAP/VIEW_QC hardcoded (Nikel+Bauksit saja) agar Emas tidak hilang.
+        # cursor.execute(VIEW_MAP)
+        # cursor.execute(VIEW_QC)
         conn.commit()
-        print('4. View vw_Unified_Map_Geomin & vw_QC_Kelengkapan_Data diperbarui.')
+        print('4. View dipertahankan (tidak ditimpa) agar Emas tetap tampil.')
 
         cursor.execute("""
             SELECT
